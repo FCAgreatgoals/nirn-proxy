@@ -315,6 +315,7 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 	header := req.Header.Clone()
 	header.Del(reserveHeader)
 	header.Del(maxWaitHeader)
+	readableEncoding(header)
 	discordResp, err := doDiscordReq(ctx, req.URL.EscapedPath(), req.Method, req.Body, req.ContentLength, header, req.URL.RawQuery)
 
 	if err != nil {
