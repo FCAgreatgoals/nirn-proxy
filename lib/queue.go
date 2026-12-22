@@ -191,8 +191,8 @@ func safeSend(queue *QueueChannel, value *QueueItem) {
 
 func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path string, pathHash uint64) error {
 	logger.WithFields(logrus.Fields{
-		"bucket": path,
-		"path":   req.URL.Path,
+		"bucket": redactPath(path),
+		"path":   redactPath(req.URL.Path),
 		"method": req.Method,
 	}).Trace("Inbound request")
 
@@ -445,8 +445,8 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 				"prevResetAfter": prevReset,
 				"remaining":      remaining,
 				"resetAfter":     resetAfter,
-				"bucket":         path,
-				"route":          item.Req.URL.String(),
+				"bucket":         redactPath(path),
+				"route":          redactPath(item.Req.URL.Path),
 				"method":         item.Req.Method,
 				"isGlobal":       isGlobal,
 				"pathHash":       pathHash,
@@ -458,8 +458,8 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 
 		if resp.StatusCode == 404 && strings.HasPrefix(trimAPIPrefix(item.Req.URL.Path), "/webhooks/") && !isInteraction(item.Req.URL.String()) && isUnknownWebhook(resp) {
 			logger.WithFields(logrus.Fields{
-				"bucket": path,
-				"route":  item.Req.URL.String(),
+				"bucket": redactPath(path),
+				"route":  redactPath(item.Req.URL.Path),
 				"method": item.Req.Method,
 			}).Info("Setting fail fast 404 for webhook")
 			ret404 = true
@@ -468,8 +468,8 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && q.queueType != NoAuth {
 			// Lock this queue for a while
 			logger.WithFields(logrus.Fields{
-				"bucket":     path,
-				"route":      item.Req.URL.String(),
+				"bucket":     redactPath(path),
+				"route":      redactPath(item.Req.URL.Path),
 				"method":     item.Req.Method,
 				"identifier": q.identifier,
 				"status":     resp.StatusCode,
@@ -506,7 +506,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 					// own, so the channel's other edits keep flowing.
 					wait = hold
 					logger.WithFields(logrus.Fields{
-						"bucket":     path,
+						"bucket":     redactPath(path),
 						"method":     item.Req.Method,
 						"holdFor":    hold,
 						"resetAfter": resetAfter,

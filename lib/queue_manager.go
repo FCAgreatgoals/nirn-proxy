@@ -173,13 +173,14 @@ func (m *QueueManager) routeRequest(addr string, req *http.Request) (*http.Respo
 
 	logger.WithFields(logrus.Fields{
 		"to":     addr,
-		"path":   req.URL.Path,
+		"path":   redactPath(req.URL.Path),
 		"method": req.Method,
 	}).Trace("Routing request to node in cluster")
 	resp, err := peerClient.Do(nodeReq)
+	err = redactURLError(err, req.URL.Path)
 	logger.WithFields(logrus.Fields{
 		"to":     addr,
-		"path":   req.URL.Path,
+		"path":   redactPath(req.URL.Path),
 		"method": req.Method,
 	}).Trace("Received response from node")
 	if err == nil {

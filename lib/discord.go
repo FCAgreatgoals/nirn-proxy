@@ -272,6 +272,7 @@ func doDiscordReq(ctx context.Context, path string, method string, body io.ReadC
 	}
 	startTime := time.Now()
 	discordResp, err := client.Do(discordReq)
+	err = redactURLError(err, path)
 
 	identifier := ctx.Value("identifier")
 	if identifier == nil {
@@ -323,7 +324,7 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 
 	logger.WithFields(logrus.Fields{
 		"method": req.Method,
-		"path":   req.URL.String(),
+		"path":   redactPath(req.URL.Path),
 		"status": discordResp.Status,
 		// TODO: Remove this when 429s are not a problem anymore
 		"discordBucket": discordResp.Header.Get("x-ratelimit-bucket"),
