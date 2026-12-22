@@ -23,6 +23,9 @@ const (
 	// maxPending how many of a queue may.
 	maxOpen    = time.Minute
 	maxPending = 2000
+	// refusalGrace is how long after the current proxy refused a request the
+	// decision waits: the answer that made it refuse may still be on its way.
+	refusalGrace = 100 * time.Millisecond
 	// firstLatency stands for Discord's latency before any answer.
 	firstLatency = 100 * time.Millisecond
 )
@@ -301,17 +304,11 @@ func (m *model) answered(o *observed) {
 	o.answer = nil
 	m.settle(q, a.at)
 	o.answer = a
-	if a.failed || a.report.known && !a.report.sent {
-		// Discord never saw it: nothing is learned, and the client will send
-		// it again, which is when it counts.
-		m.remove(o)
-		o.bot.release(o)
-		if o.gone {
-			q.left++
-			q.spent--
+	if a.neverSent() {
+		// Discord never saw it: nothing is learned. settle takes it out.
+		if a.failed || o.refused || !slices.Contains(q.pending, o) {
+			m.withdraw(q, []*observed{o}, a.at)
 		}
-		m.replace(q, a.at)
-		m.settled(o)
 		return
 	}
 
@@ -363,13 +360,35 @@ func (m *model) answered(o *observed) {
 	}
 }
 
+// neverSent says whether the current proxy kept a request from Discord.
+func (a *upstreamAnswer) neverSent() bool {
+	return a.failed || a.report.known && !a.report.sent
+}
+
+// withdraw takes out requests that never reached Discord: their clients will
+// send them again, which is when they count.
+func (m *model) withdraw(q *modelQueue, gone []*observed, now time.Time) {
+	for _, o := range gone {
+		m.remove(o)
+		o.bot.release(o)
+		if o.gone {
+			q.left++
+			q.spent--
+		}
+	}
+	m.replace(q, now)
+	for _, o := range gone {
+		m.settled(o)
+	}
+}
+
 // learn updates a bucket from an answer. Requests Discord already counted but
 // nirn would still hold are given back.
 func (m *model) learn(q *modelQueue, o *observed, limit, remaining int64, reset time.Duration) {
 	now := o.answer.at
 	early := int64(0)
 	for _, p := range q.pending {
-		if !p.gone && !p.refused {
+		if !p.gone && !p.refused && (p.answer == nil || !p.answer.neverSent()) {
 			early++
 		}
 	}
@@ -393,7 +412,7 @@ func (q *modelQueue) shutUntil(at time.Time, reason string) {
 // have sent, and forgets the rest of those it has sent.
 func (m *model) settle(q *modelQueue, now time.Time) {
 	kept := q.pending[:0]
-	var done []*observed
+	var done, never []*observed
 	waiting := false // for the answer to a request nirn has sent
 	for _, o := range q.pending {
 		if !o.gone && !o.refused && !o.send.After(now) && !(waiting && o.reserve == noReserve) {
@@ -408,6 +427,13 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 			q.last = o
 		}
 		waiting = waiting || o.gone && o.answer == nil
+		if o.answer != nil && o.answer.neverSent() {
+			if now.Sub(o.answer.at) >= refusalGrace {
+				never = append(never, o)
+			}
+			kept = append(kept, o)
+			continue
+		}
 		if o.answer != nil && (o.gone || now.Sub(o.answer.at) > maxOpen) {
 			done = append(done, o)
 			continue
@@ -418,6 +444,9 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 	q.pending = kept
 	for _, o := range done {
 		m.settled(o)
+	}
+	if len(never) > 0 {
+		m.withdraw(q, never, now)
 	}
 }
 
