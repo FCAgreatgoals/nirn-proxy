@@ -39,9 +39,7 @@ var learnedBuckets = &bucketKeys{ofRoute: map[string]string{}, queueOf: map[stri
 // bucketQueuePath returns the queue a request belongs to once shared buckets
 // are accounted for, or path unchanged.
 func bucketQueuePath(req *http.Request, path string) string {
-	// Reactions are already one queue per channel, and renames are set apart
-	// on purpose, behind their sublimit.
-	if strings.Contains(path, "/reactions/") || strings.HasSuffix(path, renameSuffix) {
+	if keepsOwnQueue(path) {
 		return path
 	}
 	route, ok := routes.Match(req.Method, req.URL.Path)
@@ -60,6 +58,18 @@ func bucketQueuePath(req *http.Request, path string) string {
 		return path
 	}
 	return "/!bucket/" + name + "/" + major
+}
+
+// keepsOwnQueue says whether a path has a queue of its own that a learned
+// bucket must not take over.
+//
+// Reactions are already one queue per channel, and renames are set apart on
+// purpose, behind their sublimit. An interaction's callback is answered once,
+// within three seconds, and its route has no major parameter: named after its
+// bucket, every click on the bot would wait for the one before it.
+func keepsOwnQueue(path string) bool {
+	return strings.Contains(path, "/reactions/") || strings.HasSuffix(path, renameSuffix) ||
+		(strings.HasPrefix(path, "/"+MajorInteractions+"/") && strings.HasSuffix(path, "/callback"))
 }
 
 // learnBucket records the bucket Discord answered a route with.
