@@ -215,6 +215,14 @@ func (t *Telemetry) publish(e *telemetryEvent) bool {
 	}
 }
 
+// publishAnswer passes on the answer to a request the prediction knows of, or
+// tells it that there will be none.
+func (t *Telemetry) publishAnswer(o *observed, a *upstreamAnswer) {
+	if !t.publish(&telemetryEvent{o: o, answered: true, answer: a}) {
+		o.lost.Store(true)
+	}
+}
+
 func (t *Telemetry) arrived(r *http.Request, at time.Time) *observed {
 	path := GetOptimisticBucketPath(r.URL.Path, r.Method)
 	if r.ContentLength > 0 && r.ContentLength <= telemetryPeek {
@@ -264,6 +272,9 @@ func (t *Telemetry) response(resp *http.Response) error {
 		resp.Header.Del(name)
 	}
 	if x == nil || resp.StatusCode == http.StatusSwitchingProtocols {
+		if x != nil && x.o != nil {
+			x.o.lost.Store(true)
+		}
 		return nil
 	}
 	a.header = resp.Header.Clone()
@@ -272,7 +283,7 @@ func (t *Telemetry) response(resp *http.Response) error {
 	if x.o == nil {
 		return nil
 	}
-	send := func() { t.publish(&telemetryEvent{o: x.o, answered: true, answer: a}) }
+	send := func() { t.publishAnswer(x.o, a) }
 	a.resp = &http.Response{StatusCode: a.status, Header: a.header}
 	if a.status != 429 && a.status != 404 {
 		send()
@@ -316,7 +327,7 @@ func (b *watchedBody) Close() error {
 // failed answers for an upstream that did not.
 func (t *Telemetry) failed(w http.ResponseWriter, r *http.Request, err error) {
 	if x, ok := r.Context().Value(exchangeKey{}).(*exchange); ok && x.o != nil {
-		t.publish(&telemetryEvent{o: x.o, answered: true, answer: &upstreamAnswer{at: time.Now(), failed: true}})
+		t.publishAnswer(x.o, &upstreamAnswer{at: time.Now(), failed: true})
 	}
 	if errors.Is(err, context.Canceled) {
 		return // the client left
