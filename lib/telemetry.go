@@ -406,7 +406,7 @@ func (t *Telemetry) settled(o *observed) {
 	case a.status == 429:
 		upstream = "429"
 		nirn := "missed"
-		if o.refused || !o.send.Before(a.refusalLifts().Add(-liftTolerance)) {
+		if o.swapped || o.avoided() {
 			nirn = "avoided"
 		}
 		if a.report.known || hasRateLimitHeaders(a.header) && a.header.Get("Generated-By-Proxy") == "" {
@@ -426,7 +426,7 @@ func (t *Telemetry) settled(o *observed) {
 			}
 			break
 		}
-		if extra := waited - a.report.wait; extra >= holdFrom {
+		if extra := waited - a.report.wait; extra >= holdFrom && !o.swapped {
 			telemetryUnneeded.WithLabelValues(reason).Observe(extra.Seconds())
 			tot.unneeded++
 			tot.unneededFor += extra

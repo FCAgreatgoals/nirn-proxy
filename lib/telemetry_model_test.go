@@ -56,10 +56,6 @@ func refusal(scope, retry string) (map[string]string, string) {
 	return h, `{"retry_after":` + retry + `}`
 }
 
-func (o *observed) avoided() bool {
-	return o.refused || !o.send.Before(o.answer.refusalLifts().Add(-liftTolerance))
-}
-
 const telemetryRoute = "/api/v10/channels/203039963636301824/messages"
 
 // Ten requests at once into a bucket of five: the current proxy sent them all
@@ -93,6 +89,30 @@ func TestModelHoldsABurstPastItsBucket(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Sent side by side, the requests Discord takes are not the first ones: nirn
+// would have sent as many, in their order. None is missed, none held in vain.
+func TestModelComparesWhateverTheOrder(t *testing.T) {
+	s := newScript()
+	var burst []*observed
+	for i := 0; i < 10; i++ {
+		burst = append(burst, s.arrive(0, "POST", telemetryRoute, "Bot a"))
+	}
+	h, body := refusal("user", "4.900")
+	for i := 0; i < 5; i++ {
+		s.answer(10, burst[i], 429, h, body)
+	}
+	for i := 5; i < 10; i++ {
+		s.answer(11, burst[i], 200, bucket(5, 9-i, "5"), "")
+	}
+	s.m.tick(s.at(250))
+	s.m.tick(s.at(120_000))
+	for i, o := range burst {
+		if !s.done[o] || !o.swapped && (i < 5 && !o.avoided() || i >= 5 && o.waited() > time.Second) {
+			t.Errorf("request %d: settled %v, swapped %v, %v", i, s.done[o], o.swapped, o.waited())
+		}
 	}
 }
 
