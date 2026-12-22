@@ -75,6 +75,8 @@ type RequestQueue struct {
 	// tryGlobal does the same without waiting: it says how long to wait when
 	// the reserve does not allow it.
 	tryGlobal func(ctx context.Context, reserve int) (time.Duration, error)
+	// tellGlobal shares a global 429 with the bot's other queues.
+	tellGlobal func(wait time.Duration)
 }
 
 func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http.Response, error), token string, bufferSize int) (*RequestQueue, error) {
@@ -428,6 +430,9 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 					"until":      time.Now().Add(resetAfter),
 					"resetAfter": resetAfter,
 				}).Warn("Global reached, locking")
+				if q.tellGlobal != nil {
+					q.tellGlobal(resetAfter)
+				}
 			}
 		}
 

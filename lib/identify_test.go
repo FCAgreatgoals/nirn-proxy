@@ -55,12 +55,13 @@ func TestIdentifyingABotBlocksNoOther(t *testing.T) {
 		w.Write([]byte(`{"id":"203039963636301824","username":"x","discriminator":"0"}`))
 	}))
 	defer srv.Close()
-	defer close(release)
 	pointAt(t, srv)
 
 	m := NewQueueManager(16, 16)
 	m.serve("GET", "/api/v10/users/@me", "Bot known")
-	go m.serve("GET", "/api/v10/users/@me", "Bot slow")
+	slow := make(chan struct{})
+	go func() { defer close(slow); m.serve("GET", "/api/v10/users/@me", "Bot slow") }()
+	defer func() { close(release); <-slow }()
 	time.Sleep(50 * time.Millisecond)
 	done := make(chan struct{})
 	go func() {

@@ -257,6 +257,20 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 		}
 		return 0, m.clusterGlobalRateLimiter.Take(ctx, botHash, q.botLimit, reserve)
 	}
+	// The lock of this queue only stops the requests this node serves: the
+	// owner of the limit, which every node asks before sending, stops all.
+	q.tellGlobal = func(wait time.Duration) {
+		addr := m.calculateRoute(botHash)
+		if addr == "" {
+			m.clusterGlobalRateLimiter.LockFor(botHash, q.botLimit, wait)
+			return
+		}
+		go func() {
+			if err := m.clusterGlobalRateLimiter.FireGlobalLock(addr, botHash, q.botLimit, wait); err != nil {
+				logger.WithField("function", "FireGlobalLock").Warn(err)
+			}
+		}()
+	}
 	// Identifying the bot cost a request the limit never saw: the first
 	// request out spends it too.
 	var identified sync.Once
@@ -509,6 +523,11 @@ func (m *QueueManager) relay(resp *http.ResponseWriter, req *http.Request, pathH
 }
 
 func (m *QueueManager) HandleGlobal(w http.ResponseWriter, r *http.Request) {
+	if m.cluster == nil {
+		// Only other nodes have a use for it.
+		w.WriteHeader(404)
+		return
+	}
 	botHashStr := r.Header.Get("bot-hash")
 	botLimitStr := r.Header.Get("bot-limit")
 
@@ -530,6 +549,15 @@ func (m *QueueManager) HandleGlobal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if raw := r.Header.Get(globalLockHeader); raw != "" {
+		ms, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || ms < 0 {
+			w.WriteHeader(400)
+			return
+		}
+		m.clusterGlobalRateLimiter.LockFor(botHash, uint(botLimit), time.Duration(ms)*time.Millisecond)
+		return
+	}
 	if r.Header.Get(globalTryHeader) != "" {
 		if wait := m.clusterGlobalRateLimiter.Try(botHash, uint(botLimit), reserve); wait > 0 {
 			// Rounded up: a millisecond short, the next try would fail again.
