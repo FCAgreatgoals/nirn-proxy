@@ -46,8 +46,8 @@ func TestRoutesAnsweredWithOneBucketShareAQueue(t *testing.T) {
 	}
 	header := http.Header{}
 	header.Set("X-RateLimit-Bucket", "test-shared-bucket")
-	learnBucket(a, header)
-	learnBucket(b, header)
+	learnBucket(a, routeOf(a.Method, a.URL.Path, ""), header)
+	learnBucket(b, routeOf(b.Method, b.URL.Path, ""), header)
 	if got, want := routeOf(b.Method, b.URL.Path, ""), routeOf(a.Method, a.URL.Path, ""); got != want {
 		t.Errorf("routes answered with one bucket queue apart: %q and %q", got, want)
 	}
