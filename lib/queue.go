@@ -42,6 +42,10 @@ type QueueChannel struct {
 	held     []*QueueItem
 	wake     chan struct{}
 	lastUsed time.Time
+	// globalUntil is until when the global limit holds globalFirst back, the
+	// first of held when it was last tried.
+	globalFirst *QueueItem
+	globalUntil time.Time
 }
 
 type RequestQueue struct {
@@ -61,6 +65,9 @@ type RequestQueue struct {
 	// takeGlobal spends one request of the bot's global limit, with the
 	// request's reserve; nil for queues the global limit does not apply to.
 	takeGlobal func(ctx context.Context, reserve int) error
+	// tryGlobal does the same without waiting: it says how long to wait when
+	// the reserve does not allow it.
+	tryGlobal func(ctx context.Context, reserve int) (time.Duration, error)
 }
 
 func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http.Response, error), token string, bufferSize int) (*RequestQueue, error) {
@@ -315,6 +322,40 @@ func isInteraction(url string) bool {
 	return false
 }
 
+// waitForGlobal holds an ordinary request until the bot's global limit lets it
+// go, and spends it, or until its client gives up. A global lock holds
+// everything but interaction answers, which the global limit does not apply to.
+func (q *RequestQueue) waitForGlobal(ctx context.Context, item *QueueItem) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if IsInteractionEndpoint(item.Req.URL.Path) {
+		return nil
+	}
+	if err := waitGlobal(ctx, q.globalLockedUntil); err != nil {
+		return err
+	}
+	if q.takeGlobal == nil {
+		return nil
+	}
+	return q.takeGlobal(ctx, item.reserve)
+}
+
+// spendHeld is waitForGlobal for a request held by its reserve: it never
+// waits, but says how long to.
+func (q *RequestQueue) spendHeld(item *QueueItem) (time.Duration, error) {
+	if IsInteractionEndpoint(item.Req.URL.Path) {
+		return 0, nil
+	}
+	if wait := time.Until(time.Unix(0, atomic.LoadInt64(q.globalLockedUntil))); wait > 0 {
+		return wait, nil
+	}
+	if q.tryGlobal == nil {
+		return 0, nil
+	}
+	return q.tryGlobal(item.Req.Context(), item.reserve)
+}
+
 func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64) {
 	// This function has 1 goroutine for each bucket path
 	// Locking here is not needed
@@ -328,7 +369,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 	state := &bucketState{}
 	defer ch.dropHeld()
 	for {
-		item, ok := ch.next(state)
+		item, ok := ch.next(state, q.spendHeld)
 		if !ok {
 			return
 		}
@@ -343,19 +384,12 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			continue
 		}
 
-		// A global lock holds everything but interaction answers, which the
-		// global limit does not apply to.
-		if !IsInteractionEndpoint(item.Req.URL.Path) {
-			if err := waitGlobal(ctx, q.globalLockedUntil); err != nil {
+		// A held request left its lane with the global limit already spent.
+		if item.reserve == noReserve {
+			if err := ch.attend(state, func() error { return q.waitForGlobal(ctx, item) }); err != nil {
+				Generate429(item.Res)
 				item.errChan <- err
 				continue
-			}
-			if q.takeGlobal != nil {
-				if err := q.takeGlobal(ctx, item.reserve); err != nil {
-					Generate429(item.Res)
-					item.errChan <- err
-					continue
-				}
 			}
 		}
 
@@ -467,7 +501,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 					}).Warn("Sublimit hit, holding this route until it lifts")
 				}
 			}
-			time.Sleep(wait)
+			state.closeFor(wait, time.Now())
 		}
 		prevRem, prevReset = remaining, resetAfter
 	}
