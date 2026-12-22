@@ -85,6 +85,8 @@ type RequestQueue struct {
 	tellGlobal func(wait time.Duration)
 	// draining is closed when the proxy shuts down.
 	draining <-chan struct{}
+	// destroyed says that nothing would close a queue opened from now on.
+	destroyed bool
 }
 
 func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http.Response, error), token string, bufferSize int) (*RequestQueue, error) {
@@ -147,6 +149,7 @@ func (q *RequestQueue) destroy() {
 	q.Lock()
 	defer q.Unlock()
 	logger.Debug("Destroying queue")
+	q.destroyed = true
 	for _, val := range q.queues {
 		close(val.ch)
 		close(val.bulk)
@@ -239,6 +242,13 @@ func (q *RequestQueue) queueChannelFrom(path string, state *bucketState) *QueueC
 	q.Lock()
 	defer q.Unlock()
 	ch, ok := q.queues[pathHash]
+	if !ok && q.destroyed {
+		// Closed already: whoever queues there is told to retry.
+		ch = &QueueChannel{ch: make(chan *QueueItem), bulk: make(chan *QueueItem)}
+		close(ch.ch)
+		close(ch.bulk)
+		return ch
+	}
 	if !ok {
 		ch = &QueueChannel{
 			ch:       make(chan *QueueItem, q.bufferSize),
