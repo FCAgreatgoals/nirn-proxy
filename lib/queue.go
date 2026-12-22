@@ -407,7 +407,16 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 
 		// A held request left its lane with the global limit already spent.
 		if item.reserve == noReserve {
-			if err := ch.attend(state, func() error { return q.waitForGlobal(ctx, item) }); err != nil {
+			err := ch.attend(ctx, state, func(ctx context.Context) error { return q.waitForGlobal(ctx, item) })
+			if err == errDraining {
+				// It still goes if it has nothing to wait for.
+				var wait time.Duration
+				if wait, err = q.spendHeld(item); err == nil && wait > 0 {
+					refuse(item, wait, errDraining)
+					continue
+				}
+			}
+			if err != nil {
 				Generate429(item.Res)
 				item.errChan <- err
 				continue

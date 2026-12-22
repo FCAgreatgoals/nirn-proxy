@@ -294,10 +294,14 @@ func (ch *QueueChannel) globalWait(first *QueueItem, now time.Time) time.Duratio
 
 // attend runs wait, which blocks the bucket on behalf of an ordinary request,
 // and keeps answering the held ones meanwhile: those whose client gives up,
-// and those whose max wait runs out.
-func (ch *QueueChannel) attend(state *bucketState, wait func() error) error {
+// and those whose max wait runs out. When the proxy shuts down it stops the
+// wait and returns errDraining.
+func (ch *QueueChannel) attend(ctx context.Context, state *bucketState, wait func(context.Context) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	done := make(chan error, 1)
-	go func() { done <- wait() }()
+	go func() { done <- wait(ctx) }()
+	draining := ch.draining
 	for {
 		ch.collect()
 		now := time.Now()
@@ -311,7 +315,13 @@ func (ch *QueueChannel) attend(state *bucketState, wait func() error) error {
 		select {
 		case err := <-done:
 			stopTimer(timer)
+			if err != nil && context.Cause(ctx) == errDraining {
+				return errDraining
+			}
 			return err
+		case <-draining:
+			draining = nil
+			cancel(errDraining)
 		case item, ok := <-ch.bulk:
 			ch.hold(item, ok)
 		case <-ch.wake:
