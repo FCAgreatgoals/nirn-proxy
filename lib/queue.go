@@ -42,6 +42,11 @@ type QueueChannel struct {
 	held     []*QueueItem
 	wake     chan struct{}
 	lastUsed time.Time
+	// pending counts the requests not answered yet, and busyUntil is until
+	// when, in Unix nanoseconds, the bucket is worth remembering: shut, or not
+	// whole again.
+	pending   atomic.Int64
+	busyUntil atomic.Int64
 	// globalUntil is until when the global limit holds globalFirst back, the
 	// first of held when it was last tried.
 	globalFirst *QueueItem
@@ -138,13 +143,20 @@ func (q *RequestQueue) destroy() {
 	}
 }
 
+// busy says whether a queue still holds requests, or a bucket that is not
+// whole: swept, the next request would find a new queue that knows nothing of
+// it, and be sent at once.
+func (ch *QueueChannel) busy(now time.Time) bool {
+	return ch.pending.Load() > 0 || now.UnixNano() < ch.busyUntil.Load()
+}
+
 func (q *RequestQueue) sweep() {
 	q.Lock()
 	defer q.Unlock()
 	logger.Info("Sweep start")
 	sweptEntries := 0
 	for key, val := range q.queues {
-		if time.Since(val.lastUsed) > 10*time.Minute {
+		if time.Since(val.lastUsed) > 10*time.Minute && !val.busy(time.Now()) {
 			close(val.ch)
 			close(val.bulk)
 			delete(q.queues, key)
@@ -193,6 +205,8 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 	// The queue manager has already refused a malformed reserve or max wait.
 	reserve, _ := parseReserve(req.Header)
 	maxWait, _ := parseMaxWait(req.Header)
+	ch.pending.Add(1)
+	defer ch.pending.Add(-1)
 	safeSend(ch, &QueueItem{Req: req, Res: res, doneChan: doneChan, errChan: errChan, reserve: reserve, queued: time.Now(), maxWait: maxWait})
 
 	select {
@@ -363,6 +377,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 	state := &bucketState{}
 	defer ch.dropHeld()
 	for {
+		ch.busyUntil.Store(max(state.closed.UnixNano(), state.full.UnixNano()))
 		item, ok := ch.next(state, q.spendHeld)
 		if !ok {
 			return
