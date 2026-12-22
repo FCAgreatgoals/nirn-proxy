@@ -25,12 +25,21 @@ func NewClusterGlobalRateLimiter() *ClusterGlobalRateLimiter {
 // none to spend, or none the reserve allows. It gives up with ctx, having
 // spent nothing.
 func (c *ClusterGlobalRateLimiter) Take(ctx context.Context, botHash uint64, botLimit uint, reserve int) error {
-	bucket := c.getOrCreate(botHash, botLimit)
+	return c.getOrCreate(botHash, botLimit).wait(ctx, reserve)
+}
+
+// Try spends one request of the bot's global limit if the reserve allows it,
+// and otherwise says how long to wait before trying again.
+func (c *ClusterGlobalRateLimiter) Try(botHash uint64, botLimit uint, reserve int) time.Duration {
+	return c.getOrCreate(botHash, botLimit).try(reserve)
+}
+
+func (g *globalWindow) wait(ctx context.Context, reserve int) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ok, wait := bucket.take(reserve, time.Now())
+		ok, wait := g.take(reserve, time.Now())
 		if ok {
 			return nil
 		}
@@ -47,10 +56,8 @@ func (c *ClusterGlobalRateLimiter) Take(ctx context.Context, botHash uint64, bot
 	}
 }
 
-// Try spends one request of the bot's global limit if the reserve allows it,
-// and otherwise says how long to wait before trying again.
-func (c *ClusterGlobalRateLimiter) Try(botHash uint64, botLimit uint, reserve int) time.Duration {
-	ok, wait := c.getOrCreate(botHash, botLimit).take(reserve, time.Now())
+func (g *globalWindow) try(reserve int) time.Duration {
+	ok, wait := g.take(reserve, time.Now())
 	if ok {
 		return 0
 	}

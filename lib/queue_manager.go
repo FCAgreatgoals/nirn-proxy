@@ -230,11 +230,16 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 	if q.user != nil {
 		botHash = HashCRC64(q.user.Id)
 	}
+	if q.queueType == Bearer {
+		// Each user's token has its own limit, counted on this node, which
+		// all of its requests come to.
+		own := newGlobalWindow(q.botLimit, time.Second+globalWindowMargin)
+		q.takeGlobal = own.wait
+		q.tryGlobal = func(_ context.Context, reserve int) (time.Duration, error) { return own.try(reserve), nil }
+		return
+	}
 	spend := func(ctx context.Context, reserve int, try bool) (time.Duration, error) {
-		globalRouteTo := ""
-		if q.queueType != Bearer {
-			globalRouteTo = m.calculateRoute(botHash)
-		}
+		globalRouteTo := m.calculateRoute(botHash)
 		for globalRouteTo != "" {
 			wait, err := m.clusterGlobalRateLimiter.FireGlobalRequest(ctx, globalRouteTo, botHash, q.botLimit, reserve, try)
 			if err == nil {
