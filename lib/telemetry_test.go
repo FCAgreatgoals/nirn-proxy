@@ -209,3 +209,22 @@ func TestTelemetryDoesNotTidyPaths(t *testing.T) {
 		}
 	}
 }
+
+// An answer the prediction had no room for does not leave its request, and
+// those behind it, waiting for good.
+func TestTelemetryGetsOverALostAnswer(t *testing.T) {
+	s := newScript()
+	lost := s.arrive(0, "POST", telemetryRoute, "Bot a")
+	tel := &Telemetry{events: make(chan *telemetryEvent)} // full
+	tel.publishAnswer(lost, &upstreamAnswer{at: s.at(50)})
+	next := s.arrive(1000, "POST", telemetryRoute, "Bot a")
+	s.answer(1100, next, 200, bucket(5, 4, "5"), "")
+	s.m.tick(s.at(2000))
+	if !s.done[next] || s.done[lost] {
+		t.Errorf("next settled: %v, lost settled: %v", s.done[next], s.done[lost])
+	}
+	s.m.sweep(s.at(3_600_000))
+	if len(s.m.queues) != 0 {
+		t.Error("the queue of a lost answer is never forgotten")
+	}
+}

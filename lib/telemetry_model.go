@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/FCAgreatgoals/bucketmap/routes"
@@ -56,6 +57,8 @@ type observed struct {
 
 	// Known when it is answered.
 	answer *upstreamAnswer
+	// lost says its answer will not come: the prediction had no room for it.
+	lost atomic.Bool
 
 	// The prediction.
 	model   *model
@@ -456,6 +459,12 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 		}
 		if o.gone && o.reserve == noReserve && (q.last == nil || !o.send.Before(q.last.send)) {
 			q.last = o
+		}
+		if o.answer == nil && o.lost.Load() {
+			if !o.gone && !o.refused {
+				kept = append(kept, o)
+			}
+			continue // counted as sent, and nothing to compare
 		}
 		waiting = waiting || o.gone && o.answer == nil
 		if o.answer != nil && o.answer.neverSent() {
