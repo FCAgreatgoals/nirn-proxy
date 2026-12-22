@@ -56,9 +56,11 @@ type RequestQueue struct {
 	processor    func(ctx context.Context, item *QueueItem) (*http.Response, error)
 	globalBucket leakybucket.Bucket
 	// bufferSize Defines the size of the request channel buffer for each bucket
-	bufferSize     int
-	user           *BotUserResponse
-	identifier     string
+	bufferSize int
+	user       *BotUserResponse
+	identifier string
+	// isTokenInvalid is until when, in Unix nanoseconds, requests are answered
+	// 401 here because Discord refused the token.
 	isTokenInvalid *int64
 	botLimit       uint
 	queueType      QueueType
@@ -74,39 +76,23 @@ func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http
 	queueType := NoAuth
 	var user *BotUserResponse
 	var err error
+	globalLocked := new(int64)
 	switch {
 	case HasAuthPrefix(token, "Bearer"):
 		queueType = Bearer
 	case token != "" && !HasAuthPrefix(token, "Basic"):
-		user, err = GetBotUser(token)
+		user, err = identifyBot(token, globalLocked)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	limit, err := GetBotGlobalLimit(token, user)
-	memStorage := memory.New()
-	globalBucket, _ := memStorage.Create("global", limit, 1*time.Second)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "invalid token") {
-			// Return a queue that will only return 401s
-			var invalid = new(int64)
-			*invalid = 999
-			return &RequestQueue{
-				queues:            make(map[uint64]*QueueChannel),
-				processor:         processor,
-				globalBucket:      globalBucket,
-				globalLockedUntil: new(int64),
-				bufferSize:        bufferSize,
-				user:              nil,
-				identifier:        "InvalidTokenQueue",
-				isTokenInvalid:    invalid,
-				botLimit:          limit,
-			}, nil
-		}
-
 		return nil, err
 	}
+	memStorage := memory.New()
+	globalBucket, _ := memStorage.Create("global", limit, 1*time.Second)
 
 	identifier := "NoAuth"
 	if user != nil {
@@ -122,7 +108,7 @@ func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http
 		queues:            make(map[uint64]*QueueChannel),
 		processor:         processor,
 		globalBucket:      globalBucket,
-		globalLockedUntil: new(int64),
+		globalLockedUntil: globalLocked,
 		bufferSize:        bufferSize,
 		user:              user,
 		identifier:        identifier,
@@ -290,6 +276,8 @@ func parseHeaders(headers *http.Header, preferRetryAfter bool) (int64, int64, ti
 
 func return404webhook(item *QueueItem) {
 	res := *item.Res
+	res.Header().Set("content-type", "application/json")
+	res.Header().Set("generated-by-proxy", "true")
 	res.WriteHeader(404)
 	body := "{\n  \"message\": \"Unknown Webhook\",\n  \"code\": 10015\n}"
 	_, err := res.Write([]byte(body))
@@ -301,12 +289,17 @@ func return404webhook(item *QueueItem) {
 
 }
 
-func return401(item *QueueItem) {
-	res := *item.Res
+// write401 answers as Discord does to a token it does not know.
+func write401(res http.ResponseWriter) error {
+	res.Header().Set("content-type", "application/json")
+	res.Header().Set("generated-by-proxy", "true")
 	res.WriteHeader(401)
-	body := "{\n\t\"message\": \"401: Unauthorized\",\n\t\"code\": 0\n}"
-	_, err := res.Write([]byte(body))
-	if err != nil {
+	_, err := res.Write([]byte("{\n\t\"message\": \"401: Unauthorized\",\n\t\"code\": 0\n}"))
+	return err
+}
+
+func return401(item *QueueItem) {
+	if err := write401(*item.Res); err != nil {
 		item.errChan <- err
 		return
 	}
@@ -380,7 +373,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			continue
 		}
 
-		if atomic.LoadInt64(q.isTokenInvalid) > 0 {
+		if tokenLocked(q.isTokenInvalid) {
 			return401(item)
 			continue
 		}
@@ -458,17 +451,17 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 		}
 
 		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && q.queueType != NoAuth {
-			// Permanently lock this queue
+			// Lock this queue for a while
 			logger.WithFields(logrus.Fields{
 				"bucket":     path,
 				"route":      item.Req.URL.String(),
 				"method":     item.Req.Method,
 				"identifier": q.identifier,
 				"status":     resp.StatusCode,
-			}).Error("Received 401 during normal operation, assuming token is invalidated, locking bucket permanently")
+			}).Error("Received 401 during normal operation, assuming token is invalidated, answering 401 for a while")
 
 			if EnvGet("DISABLE_401_LOCK", "false") != "true" {
-				atomic.StoreInt64(q.isTokenInvalid, 999)
+				lockToken(q.isTokenInvalid)
 			}
 		}
 

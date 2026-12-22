@@ -34,6 +34,8 @@ var pathsToRouteLocally = map[uint64]struct{}{
 type QueueManager struct {
 	sync.RWMutex
 	queues                   map[string]*RequestQueue
+	identifying              map[string]*identification
+	refused                  refusedTokens
 	bearerQueues             *lru.Cache
 	bearerMu                 sync.RWMutex
 	bufferSize               int
@@ -273,30 +275,64 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 	}
 }
 
+// identification is a queue being created, which the requests that came for it
+// meanwhile wait for.
+type identification struct {
+	done chan struct{}
+	q    *RequestQueue
+	err  error
+}
+
+// getOrCreateBotQueue returns the queue of a token. Creating one asks Discord
+// who the bot is, without the manager's lock: held meanwhile, it stopped every
+// other bot for as long as Discord took to answer.
 func (m *QueueManager) getOrCreateBotQueue(token string) (*RequestQueue, error) {
 	m.RLock()
 	q, ok := m.queues[token]
 	m.RUnlock()
-
-	if !ok {
-		m.Lock()
-		defer m.Unlock()
-		// Check if it wasn't created while we didn't hold the lock
-		q, ok = m.queues[token]
-		if !ok {
-			var err error
-			q, err = NewRequestQueue(ProcessRequest, token, m.bufferSize)
-
-			if err != nil {
-				return nil, err
-			}
-			m.bindGlobal(q)
-
-			m.queues[token] = q
-		}
+	if ok {
+		return q, nil
 	}
 
-	return q, nil
+	if m.refused.has(token, time.Now()) {
+		return nil, errInvalidToken
+	}
+
+	m.Lock()
+	// Check if it wasn't created while we didn't hold the lock
+	if q, ok = m.queues[token]; ok {
+		m.Unlock()
+		return q, nil
+	}
+	pending, ok := m.identifying[token]
+	if ok {
+		m.Unlock()
+		<-pending.done
+		return pending.q, pending.err
+	}
+	pending = &identification{done: make(chan struct{}), err: errors.New("identification failed")}
+	if m.identifying == nil {
+		m.identifying = make(map[string]*identification)
+	}
+	m.identifying[token] = pending
+	m.Unlock()
+
+	defer func() {
+		m.Lock()
+		if pending.err == nil {
+			m.queues[token] = pending.q
+		} else if errors.Is(pending.err, errInvalidToken) {
+			m.refused.add(token, time.Now())
+		}
+		delete(m.identifying, token)
+		m.Unlock()
+		close(pending.done)
+	}()
+	pending.q, pending.err = NewRequestQueue(ProcessRequest, token, m.bufferSize)
+	if pending.err == nil {
+		m.bindGlobal(pending.q)
+	}
+	return pending.q, pending.err
 }
 
 func (m *QueueManager) getOrCreateBearerQueue(token string) (*RequestQueue, error) {
@@ -396,7 +432,10 @@ func (m *QueueManager) fulfillRequest(resp *http.ResponseWriter, req *http.Reque
 	}
 
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "429") {
+		if errors.Is(err, errInvalidToken) {
+			write401(*resp)
+			logEntry.WithFields(logrus.Fields{"function": "getOrCreateQueue", "queueType": queueType}).Warn(err)
+		} else if strings.HasPrefix(err.Error(), "429") {
 			Generate429(resp)
 			logEntry.WithFields(logrus.Fields{"function": "getOrCreateQueue", "queueType": queueType}).Warn(err)
 		} else {
