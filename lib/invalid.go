@@ -136,7 +136,7 @@ func trackInvalidRequest(status int, scope, identifier, path string) {
 			"invalidRequests": total,
 			"limit":           invalidRequestLimit,
 			"identifier":      identifier,
-			"lastPath":        path,
+			"lastPath":        redactPath(path),
 			"lastStatus":      status,
 		}).Warn("Approaching Discord's invalid request limit, this IP risks a temporary ban")
 	}
