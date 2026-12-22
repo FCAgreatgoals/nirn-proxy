@@ -88,8 +88,23 @@ Set it to false to bring the detection back. Otherwise use BOT_RATELIMIT_OVERRID
 
 Default: true
 
+##### TELEMETRY_MODE
+Forwards every request to `DISCORD_URL` as it comes, holding and refusing nothing, and reports what the proxy would have done with it. See [docs/TELEMETRY.md](docs/TELEMETRY.md).
+
+Default: false
+
+##### TELEMETRY_LOG_SAMPLE
+In telemetry mode, the share, 0 to 1, of the disagreements with the proxy in place to write to the log.
+
+Default: 0
+
+##### TELEMETRY_SUMMARY_INTERVAL
+In telemetry mode, how many seconds between two summaries in the log. 0 writes none.
+
+Default: 300
+
 ## Unstable env vars
 Collection of env vars that may be removed at any time, mainly used for Discord introducing new behaviour on their edge api versions
 
 ##### DISABLE_401_LOCK
-The proxy locks its queue permanently in case a 401 is encountered during normal operation. This env disables this mechanism but not the logging for it.
+The proxy answers a token's requests with a 401 for 30 seconds after Discord did, during normal operation or when asked who the bot is. This env disables this mechanism but not the logging for it.

@@ -46,8 +46,13 @@ Configuration options are
 | MAX_BEARER_COUNT| number                                      | 1024    |
 | DISABLE_HTTP_2  | bool                                        | true    |
 | BOT_RATELIMIT_OVERRIDES | string list (comma separated)       | ""      |
-| DISABLE_GLOBAL_RATELIMIT_DETECTION | boolean                  | false   |
+| DISABLE_GLOBAL_RATELIMIT_DETECTION | boolean                  | true    |
 | MAX_RESERVE_HOLD | number (seconds)                           | 21600   |
+| DISCORD_URL     | string                                      | https://discord.com |
+| CLUSTER_ADVERTISE_ADDR | string                               | ""      |
+| TELEMETRY_MODE  | boolean                                     | false   |
+| TELEMETRY_LOG_SAMPLE | number, 0 to 1                         | 0       |
+| TELEMETRY_SUMMARY_INTERVAL | number (seconds)                 | 300     |
 
 Information on each config var can be found [here](https://github.com/germanoeich/nirn-proxy/blob/main/CONFIG.md)
 
@@ -68,6 +73,10 @@ A request carrying `X-RateLimit-Reserve: N`, N from 1 to 100, leaves N percent o
 Requests held on one bucket go lowest reserve first, the oldest first for equal ones: a request that leaves less to others is the more urgent. Requests without the header always go before held ones.
 
 A held request keeps its connection open until it goes, or until its client gives up. `X-RateLimit-Reserve-Max-Wait: S` caps the hold at S seconds (decimals allowed), and `MAX_RESERVE_HOLD` caps every hold. If its bucket is known to be whole again only past that cap, the proxy answers at once with a 429 marked `generated-by-proxy`, whose `Retry-After` and `retry_after` say when to come back. Neither header reaches Discord, and a malformed value is refused with a 400.
+
+### Trying it beside the proxy you have
+
+With `TELEMETRY_MODE=true` and `DISCORD_URL` set to the proxy you use today, nirn forwards every request as it comes and reports, as metrics and as a summary at `/nirn/telemetry`, what it would have done with each. [docs/TELEMETRY.md](docs/TELEMETRY.md) says how to read them.
 
 ### Proxy specific responses
 
