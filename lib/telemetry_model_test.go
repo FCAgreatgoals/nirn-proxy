@@ -254,3 +254,58 @@ func TestModelNeverHoldsInteractionCallbacks(t *testing.T) {
 		}
 	}
 }
+
+// When the current proxy holds requests too, those Discord takes then are not
+// in the bucket as nirn would have left it: nirn holds as many, about as long,
+// and not one window more each time, whatever the order they were taken in.
+func TestModelBehindAProxyThatHolds(t *testing.T) {
+	for name, order := range map[string][]int{
+		"in order": {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, "out of order": {3, 7, 1, 11, 4, 0, 9, 2, 10, 5, 8, 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScript()
+			s.m.latency = 10 * time.Millisecond
+			var all []*observed
+			for i := 0; i < 12; i++ {
+				all = append(all, s.arrive(0, "POST", telemetryRoute, "Bot a"))
+			}
+			for i, k := range order {
+				s.answer(i/5*5000+10*(i%5+1), all[k], 200, bucket(5, 4-i%5, strconv.FormatFloat(5-float64(i%5)/100, 'f', 3, 64)), "")
+			}
+			s.m.tick(s.at(120_000))
+			held := map[int]int{}
+			for i, o := range all {
+				if !s.done[o] {
+					t.Errorf("request %d never settled", i)
+				}
+				window := int(o.waited() / (5 * time.Second))
+				if past := o.waited() - time.Duration(window)*5*time.Second; past > 1200*time.Millisecond {
+					t.Errorf("request %d held %v", i, o.waited())
+				}
+				held[window]++
+			}
+			if held[0] != 5 || held[1] != 5 || held[2] != 2 {
+				t.Errorf("sent in each window: %v, want 5, 5 and 2", held)
+			}
+		})
+	}
+}
+
+// A client that goes on after each refusal of the current proxy is not held by
+// nirn behind the requests that were refused.
+func TestModelHoldsNothingBehindARefusal(t *testing.T) {
+	s := newScript()
+	var all []*observed
+	for i := 0; i < 4; i++ {
+		o := s.arrive(i*5, "POST", telemetryRoute, "Bot a")
+		o.answer = &upstreamAnswer{at: s.at(i*5 + 2), status: 401, header: http.Header{}, report: upstreamReport{known: true, inferred: true}}
+		s.m.answered(o)
+		all = append(all, o)
+	}
+	s.m.tick(s.at(500))
+	for i, o := range all {
+		if !s.done[o] || o.action() != "send" {
+			t.Errorf("request %d: settled %v, %s for %s, %v", i, s.done[o], o.action(), o.reason, o.waited())
+		}
+	}
+}

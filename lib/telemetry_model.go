@@ -88,11 +88,13 @@ type upstreamAnswer struct {
 
 // upstreamReport is what the X-Proxy-* headers said.
 type upstreamReport struct {
-	known  bool // X-Proxy-Sent was there
-	sent   bool
-	waited bool // X-Proxy-Wait-Ms was there
-	wait   time.Duration
-	reason string
+	known    bool // X-Proxy-Sent was there, or what it says is inferred
+	inferred bool
+	sent     bool
+	failed   bool // an error of its own, whether it had sent the request or not
+	waited   bool // X-Proxy-Wait-Ms was there
+	wait     time.Duration
+	reason   string
 }
 
 type modelQueue struct {
@@ -118,6 +120,7 @@ type modelQueue struct {
 	pending    []*observed
 	unknown    bool // its webhook is
 	lastUsed   time.Time
+	learned    time.Time // when an answer last told of the bucket
 }
 
 type modelKey struct {
@@ -263,8 +266,9 @@ func (q *modelQueue) refill(at time.Time) {
 	q.full = at.Add(q.period)
 }
 
-// replace places again the requests nirn would still hold at now: something
-// was learned that it would have known by then.
+// replace places again the requests nirn would still hold, from the time given
+// on: that of an answer it would have learned something from, or none when it
+// is a request that was never to count.
 func (m *model) replace(q *modelQueue, now time.Time) {
 	q.remaining, q.full = q.left, q.whole
 	var redo []*observed
@@ -277,8 +281,12 @@ func (m *model) replace(q *modelQueue, now time.Time) {
 	// The one nirn sent last is still on its way for as long as an answer
 	// takes, unless this is its answer.
 	q.free, q.freeReason = now, reasonQueue
-	if last := q.last; last != nil && !(last.answer != nil && last.waited() < holdFrom) {
-		if answered := last.send.Add(m.latency); answered.After(now) {
+	if last := q.last; last != nil {
+		answered := last.send.Add(m.latency)
+		if last.answer != nil && last.waited() < holdFrom {
+			answered = last.answer.at
+		}
+		if answered.After(now) {
 			q.free = answered
 		}
 	}
@@ -286,7 +294,15 @@ func (m *model) replace(q *modelQueue, now time.Time) {
 		if o.floor.Before(now) {
 			o.floor, o.floorReason = now, reasonQueue
 		}
+		if o.answer == nil || !o.answer.neverSent() {
+			m.place(o)
+			continue
+		}
+		// It takes nothing from those behind it.
+		before := *q
 		m.place(o)
+		o.bot.release(o)
+		q.remaining, q.full, q.free, q.freeReason = before.remaining, before.full, before.free, before.freeReason
 	}
 }
 
@@ -307,11 +323,14 @@ func (m *model) answered(o *observed) {
 	// Until now, the requests behind this one were waiting for its answer.
 	o.answer = nil
 	m.settle(q, a.at)
+	if !a.neverSent() && a.status != 429 {
+		q.exchange(o)
+	}
 	o.answer = a
 	if a.neverSent() {
 		// Discord never saw it: nothing is learned. settle takes it out.
 		if a.failed || o.refused || !slices.Contains(q.pending, o) {
-			m.withdraw(q, []*observed{o}, a.at)
+			m.withdraw(q, []*observed{o})
 		}
 		return
 	}
@@ -321,7 +340,10 @@ func (m *model) answered(o *observed) {
 	if a.status == 429 {
 		remaining = 0
 	}
-	if took := a.at.Sub(o.at) - a.report.wait; (a.report.waited || a.status != 429) && took > 0 && took < 5*time.Second {
+	// Without its wait, a request only tells Discord's latency when nothing
+	// suggests it was held.
+	timed := a.report.waited || a.status != 429 && !a.report.failed && len(q.pending) <= 1 && o.waited() < holdFrom
+	if took := a.at.Sub(o.at) - a.report.wait; timed && took > 0 && took < 5*time.Second {
 		m.latency += (took - m.latency) / 16
 	}
 	if a.status == 401 && !o.bot.exempt && !isInteraction(o.req.URL.Path) {
@@ -332,7 +354,7 @@ func (m *model) answered(o *observed) {
 			if until := a.at.Add(reset); until.After(o.bot.locked) {
 				o.bot.locked = until
 			}
-		} else if hasRateLimitHeaders(a.header) || a.report.known {
+		} else if a.report.known {
 			wait, sublimit := closesFor(a.resp, q.key.path, scope, remaining, reset)
 			reason := reasonRoute
 			switch {
@@ -344,7 +366,10 @@ func (m *model) answered(o *observed) {
 			q.shutUntil(a.at.Add(wait), reason)
 		}
 	}
-	if err == nil && a.status != 429 && limit > 0 {
+	// The answer to a request nirn would still hold is one it would not have,
+	// about a bucket that request is not in for it: only a bucket nothing is
+	// known of learns from it.
+	if err == nil && a.status != 429 && limit > 0 && (o.gone || !q.known) {
 		m.learn(q, o, limit, remaining, reset)
 	}
 	if a.status == 404 && !isInteraction(o.req.URL.Path) && isWebhookPath(o.req.URL.Path) && isUnknownWebhook(a.resp) {
@@ -362,6 +387,56 @@ func (m *model) answered(o *observed) {
 		m.remove(o)
 		m.swap(o)
 		m.settled(o)
+	}
+}
+
+// Of requests that came together, the current proxy may take another first than
+// nirn does, and any order is as good. An answered request then takes the place
+// of the one nirn has sent and that has no answer yet, which waits in its
+// place: otherwise the whole queue would wait for an answer the current proxy
+// holds back, not Discord.
+
+// exchange does so for a request whose answer comes.
+func (q *modelQueue) exchange(o *observed) {
+	k := slices.Index(q.pending, o)
+	if k < 0 || o.gone || o.refused || o.reserve != noReserve {
+		return
+	}
+	i := slices.IndexFunc(q.pending, func(p *observed) bool {
+		return p.gone && p.answer == nil && p.reserve == noReserve && o.at.Sub(p.send) < holdFrom
+	})
+	if i >= 0 {
+		q.trade(i, k)
+	}
+}
+
+// taken does so for the i-th request as nirn sends it, when one behind it was
+// answered already.
+func (q *modelQueue) taken(i int) {
+	p := q.pending[i]
+	if p.answer != nil || p.reserve != noReserve {
+		return
+	}
+	for k := i + 1; k < len(q.pending); k++ {
+		o := q.pending[k]
+		if a := o.answer; a != nil && !a.neverSent() && a.status != 429 && !o.gone && !o.refused && o.reserve == noReserve && o.at.Sub(p.send) < holdFrom {
+			q.trade(i, k)
+			return
+		}
+	}
+}
+
+func (q *modelQueue) trade(i, k int) {
+	p, o := q.pending[i], q.pending[k]
+	q.pending[i], q.pending[k] = o, p
+	o.send, p.send = p.send, o.send
+	o.reason, p.reason = p.reason, o.reason
+	o.gone, p.gone = p.gone, o.gone
+	o.booked, p.booked = p.booked, o.booked
+	o.floor, p.floor = p.floor, o.floor
+	o.floorReason, p.floorReason = p.floorReason, o.floorReason
+	if q.last == p {
+		q.last = o
 	}
 }
 
@@ -399,16 +474,22 @@ func (a *upstreamAnswer) neverSent() bool {
 
 // withdraw takes out requests that never reached Discord: their clients will
 // send them again, which is when they count.
-func (m *model) withdraw(q *modelQueue, gone []*observed, now time.Time) {
+func (m *model) withdraw(q *modelQueue, gone []*observed) {
 	for _, o := range gone {
-		m.remove(o)
-		o.bot.release(o)
+		if o == q.last {
+			q.last = nil
+		}
 		if o.gone {
+			o.gone = false
 			q.left++
 			q.spent--
 		}
 	}
-	m.replace(q, now)
+	m.replace(q, time.Time{})
+	for _, o := range gone {
+		m.remove(o)
+		o.bot.release(o)
+	}
 	for _, o := range gone {
 		m.settled(o)
 	}
@@ -430,7 +511,13 @@ func (m *model) learn(q *modelQueue, o *observed, limit, remaining int64, reset 
 	q.known, q.limit = true, limit
 	q.period = max(q.period, reset)
 	q.whole = now.Add(reset)
-	q.left = max(remaining, min(remaining+early, limit-q.spent))
+	q.left = min(remaining+early, limit-q.spent)
+	if early == 0 || o.at.After(q.learned) {
+		// Not one of several on their way together, whose answers come in any
+		// order.
+		q.left = max(q.left, remaining)
+	}
+	q.learned = now
 	m.replace(q, now)
 }
 
@@ -446,8 +533,11 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 	kept := q.pending[:0]
 	var done, never []*observed
 	waiting := false // for the answer to a request nirn has sent
-	for _, o := range q.pending {
+	for i := range q.pending {
+		o := q.pending[i]
 		if !o.gone && !o.refused && !o.send.After(now) && !(waiting && o.reserve == noReserve) {
+			q.taken(i)
+			o = q.pending[i]
 			o.gone = true
 			if q.known && !o.send.Before(q.whole) {
 				q.left, q.spent, q.whole = q.limit, 0, o.send.Add(q.period)
@@ -489,7 +579,7 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 		m.settled(o)
 	}
 	if len(never) > 0 {
-		m.withdraw(q, never, now)
+		m.withdraw(q, never)
 	}
 }
 
