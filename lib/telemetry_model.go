@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/FCAgreatgoals/bucketmap/routes"
 )
 
 // The prediction behind the telemetry mode (docs/TELEMETRY.md): what the
@@ -569,7 +567,7 @@ func isWebhookPath(path string) bool {
 
 // routeTemplate names a request's route without its ids.
 func routeTemplate(req *http.Request) string {
-	if route, ok := routes.Match(req.Method, req.URL.Path); ok {
+	if route, _ := matchRoute(req.Method, req.URL.Path); route != nil {
 		return route.Path
 	}
 	return "other"

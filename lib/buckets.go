@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-
-	"github.com/FCAgreatgoals/bucketmap/routes"
 )
 
 // One bucket and one value of the major parameter make one counter, whatever
@@ -42,17 +40,17 @@ func bucketQueuePath(req *http.Request, path string) string {
 	if keepsOwnQueue(path) {
 		return path
 	}
-	route, ok := routes.Match(req.Method, req.URL.Path)
-	if !ok {
+	route, major := matchRoute(req.Method, req.URL.Path)
+	if route == nil {
 		return path
 	}
 	learnedBuckets.mu.RLock()
-	name := learnedBuckets.queueOf[learnedBuckets.ofRoute[req.Method+" "+route.Path]]
+	name := learnedBuckets.queueOf[learnedBuckets.ofRoute[route.key]]
 	learnedBuckets.mu.RUnlock()
 	if name == "" {
 		return familyQueuePath(req, path)
 	}
-	return bucketQueueName(name, route.MajorValue(req.URL.Path))
+	return bucketQueueName(name, major)
 }
 
 func bucketQueueName(name, major string) string {
@@ -65,11 +63,11 @@ func familyQueuePath(req *http.Request, path string) string {
 	if keepsOwnQueue(path) {
 		return path
 	}
-	route, ok := routes.Match(req.Method, req.URL.Path)
-	if !ok || route.Family == "" {
+	route, major := matchRoute(req.Method, req.URL.Path)
+	if route == nil || route.Family == "" {
 		return path
 	}
-	return bucketQueueName("family/"+route.Family, route.MajorValue(req.URL.Path))
+	return bucketQueueName("family/"+route.Family, major)
 }
 
 // keepsOwnQueue says whether a path has a queue of its own that a learned
@@ -95,8 +93,15 @@ func learnBucket(req *http.Request, path string, header http.Header, before func
 	if bucket == "" || keepsOwnQueue(path) {
 		return
 	}
-	route, ok := routes.Match(req.Method, req.URL.Path)
-	if !ok {
+	route, major := matchRoute(req.Method, req.URL.Path)
+	if route == nil {
+		return
+	}
+	// Nearly always, it is known and the request ran where it says.
+	learnedBuckets.mu.RLock()
+	known := learnedBuckets.ofRoute[route.key] == bucket && bucketQueueName(learnedBuckets.queueOf[bucket], major) == path
+	learnedBuckets.mu.RUnlock()
+	if known {
 		return
 	}
 	learnedBuckets.mu.Lock()
@@ -111,7 +116,7 @@ func learnBucket(req *http.Request, path string, header http.Header, before func
 			name = "family/" + route.Family
 		}
 	}
-	before(bucketQueueName(name, route.MajorValue(req.URL.Path)))
+	before(bucketQueueName(name, major))
 	learnedBuckets.queueOf[bucket] = name
-	learnedBuckets.ofRoute[req.Method+" "+route.Path] = bucket
+	learnedBuckets.ofRoute[route.key] = bucket
 }
