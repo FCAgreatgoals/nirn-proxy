@@ -396,6 +396,9 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 
 		resp, err := q.processor(ctx, item)
 		if err != nil {
+			if !isDialError(err) {
+				state.unanswered(time.Now())
+			}
 			item.errChan <- err
 			continue
 		}
