@@ -5,6 +5,7 @@ import (
 	"github.com/germanoeich/nirn-proxy/lib"
 	"github.com/hashicorp/memberlist"
 	_ "github.com/joho/godotenv/autoload"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"net"
 	"net/http"
@@ -108,7 +109,7 @@ func main() {
 		if err != nil || sample < 0 || sample > 1 {
 			logger.Fatal("TELEMETRY_LOG_SAMPLE must be a number from 0 to 1")
 		}
-		t := lib.NewTelemetry(lib.TelemetryTransport(outboundIp), sample)
+		t := lib.NewTelemetry(lib.TelemetryTransport(outboundIp), sample, prometheus.DefaultRegisterer)
 		if every := lib.EnvGetInt("TELEMETRY_SUMMARY_INTERVAL", 300); every > 0 {
 			go t.LogSummaries(time.Duration(every) * time.Second)
 		}

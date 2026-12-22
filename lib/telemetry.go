@@ -43,58 +43,74 @@ const (
 	liftTolerance = 100 * time.Millisecond
 )
 
-var (
-	telemetryRequests = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_requests",
-		Help: "Requests compared, full when the upstream said what it did, degraded otherwise",
-	}, []string{"route", "method", "detail"})
-	telemetryDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_decisions",
-		Help: "What nirn would have done: send, hold or refuse, and why",
-	}, []string{"route", "method", "action", "reason"})
-	telemetry429 = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_discord_429",
-		Help: "429s from Discord, avoided by nirn or missed",
-	}, []string{"route", "method", "scope", "nirn"})
-	telemetryUnattributed429 = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_unattributed_429",
-		Help: "429s that may come from Discord or from the upstream, by what nirn would have done",
-	}, []string{"route", "method", "nirn"})
-	telemetryRefused = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_upstream_refused",
-		Help: "Requests the upstream refused by itself, by what nirn would have done",
-	}, []string{"route", "method", "reason", "nirn"})
-	telemetryUnneeded = promauto.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "nirn_telemetry_unneeded_hold_seconds",
-		Help:    "How much longer nirn would have held a request Discord accepted",
-		Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 15, 60, 600},
-	}, []string{"reason"})
-	telemetryWait = promauto.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "nirn_telemetry_wait_seconds",
-		Help:    "How long requests were held by the upstream, and would have been by nirn",
-		Buckets: []float64{.01, .05, .1, .25, .5, 1, 2.5, 5, 15, 60, 600},
-	}, []string{"side"})
-	telemetryLatency = promauto.NewHistogram(prometheus.HistogramOpts{
-		Name:    "nirn_telemetry_added_latency_seconds",
-		Help:    "Time nirn itself adds to a request, the network hop excluded",
-		Buckets: []float64{.0001, .00025, .0005, .001, .0025, .005, .01, .05, .25},
-	})
-	telemetryUpstreamErrors = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "nirn_telemetry_upstream_errors",
-		Help: "Requests the upstream did not answer",
-	})
-	telemetryPredictorErrors = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "nirn_telemetry_predictor_errors",
-		Help: "Events lost to the prediction: dropped when it lags, panic when it fails",
-	}, []string{"kind"})
-)
+// telemetryMetrics are made with the telemetry mode, not with the package: off,
+// it leaves nothing behind in the proxy's own.
+type telemetryMetrics struct {
+	requests, decisions, discord429, unattributed, refused, predictorErrors *prometheus.CounterVec
+	unneeded, wait                                                          *prometheus.HistogramVec
+	latency                                                                 prometheus.Histogram
+	upstreamErrors                                                          prometheus.Counter
+}
+
+func newTelemetryMetrics(registerer prometheus.Registerer) *telemetryMetrics {
+	reg := promauto.With(registerer)
+	return &telemetryMetrics{
+		requests: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_requests",
+			Help: "Requests compared: full when the upstream said what it did, inferred when its answer shows it, degraded otherwise",
+		}, []string{"route", "method", "detail"}),
+		decisions: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_decisions",
+			Help: "What nirn would have done: send, hold or refuse, and why",
+		}, []string{"route", "method", "action", "reason"}),
+		discord429: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_discord_429",
+			Help: "429s from Discord, avoided by nirn or missed",
+		}, []string{"route", "method", "scope", "nirn"}),
+		unattributed: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_unattributed_429",
+			Help: "429s that may come from Discord or from the upstream, by what nirn would have done",
+		}, []string{"route", "method", "nirn"}),
+		refused: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_upstream_refused",
+			Help: "Requests the upstream refused by itself, by what nirn would have done",
+		}, []string{"route", "method", "reason", "nirn"}),
+		unneeded: reg.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "nirn_telemetry_unneeded_hold_seconds",
+			Help:    "How much longer nirn would have held a request Discord accepted, at least that when detail is not full",
+			Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 15, 60, 600},
+		}, []string{"reason", "detail"}),
+		wait: reg.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "nirn_telemetry_wait_seconds",
+			Help:    "How long requests would have been held by nirn (predicted) and were by the upstream (actual), or when it does not say, their whole time there (at_most)",
+			Buckets: []float64{.01, .05, .1, .25, .5, 1, 2.5, 5, 15, 60, 600},
+		}, []string{"side"}),
+		latency: reg.NewHistogram(prometheus.HistogramOpts{
+			Name:    "nirn_telemetry_added_latency_seconds",
+			Help:    "Time nirn itself adds to a request, the network hop excluded",
+			Buckets: []float64{.0001, .00025, .0005, .001, .0025, .005, .01, .05, .25},
+		}),
+		upstreamErrors: reg.NewCounter(prometheus.CounterOpts{
+			Name: "nirn_telemetry_upstream_errors",
+			Help: "Requests the upstream did not answer, or answered with an error of its own",
+		}),
+		predictorErrors: reg.NewCounterVec(prometheus.CounterOpts{
+			Name: "nirn_telemetry_predictor_errors",
+			Help: "Events lost to the prediction: dropped when it lags, panic when it fails",
+		}, []string{"kind"}),
+	}
+}
 
 // Telemetry is the telemetry mode's handler.
 type Telemetry struct {
-	proxy  *httputil.ReverseProxy
-	events chan *telemetryEvent
-	sample float64
-	totals telemetryTotals
+	proxy   *httputil.ReverseProxy
+	events  chan *telemetryEvent
+	sample  float64
+	totals  telemetryTotals
+	metrics *telemetryMetrics
+	// passesRay says the upstream lets Discord's Cf-Ray through: an answer
+	// without one is then its own.
+	passesRay atomic.Bool
 	// step runs one event of the prediction; tests replace it.
 	step func(*model, *telemetryEvent)
 }
@@ -116,10 +132,11 @@ type exchange struct {
 type exchangeKey struct{}
 
 // NewTelemetry forwards to the address DISCORD_URL gives. transport carries
-// the requests; sample is the share of disagreements to log.
-func NewTelemetry(transport http.RoundTripper, sample float64) *Telemetry {
+// the requests; sample is the share of disagreements to log; the metrics go to
+// registerer, or nowhere if it is nil.
+func NewTelemetry(transport http.RoundTripper, sample float64, registerer prometheus.Registerer) *Telemetry {
 	upstream, _ := url.Parse(discordURL)
-	t := &Telemetry{events: make(chan *telemetryEvent, telemetryBacklog), sample: sample}
+	t := &Telemetry{events: make(chan *telemetryEvent, telemetryBacklog), sample: sample, metrics: newTelemetryMetrics(registerer)}
 	t.step = func(m *model, e *telemetryEvent) {
 		if e.answered {
 			e.o.answer = e.answer
@@ -143,6 +160,7 @@ func NewTelemetry(transport http.RoundTripper, sample float64) *Telemetry {
 		},
 		ModifyResponse: t.response,
 		ErrorHandler:   t.failed,
+		BufferPool:     &copyBuffers{},
 	}
 	go t.predict()
 	return t
@@ -156,6 +174,18 @@ func TelemetryTransport(outboundIP string) http.RoundTripper {
 	transport.MaxIdleConnsPerHost = 256
 	return transport
 }
+
+// copyBuffers lends the buffers bodies are copied through.
+type copyBuffers struct{ sync.Pool }
+
+func (p *copyBuffers) Get() []byte {
+	if b, ok := p.Pool.Get().(*[]byte); ok {
+		return *b
+	}
+	return make([]byte, 32<<10)
+}
+
+func (p *copyBuffers) Put(b []byte) { p.Pool.Put(&b) }
 
 type passthrough struct{ http.RoundTripper }
 
@@ -188,7 +218,7 @@ func (t *Telemetry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t.guard(func() { x.o = t.arrived(r, x.start) })
 	t.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, x)))
 	if !x.left.IsZero() && !x.bodyEnd.IsZero() {
-		telemetryLatency.Observe((x.left.Sub(x.start) + time.Since(x.bodyEnd)).Seconds())
+		t.metrics.latency.Observe((x.left.Sub(x.start) + time.Since(x.bodyEnd)).Seconds())
 	}
 }
 
@@ -196,7 +226,7 @@ func (t *Telemetry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (t *Telemetry) guard(f func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			telemetryPredictorErrors.WithLabelValues("panic").Inc()
+			t.metrics.predictorErrors.WithLabelValues("panic").Inc()
 			t.totals.panics.Add(1)
 			logger.WithField("function", "telemetry").Error("prediction failed: ", r)
 		}
@@ -209,7 +239,7 @@ func (t *Telemetry) publish(e *telemetryEvent) bool {
 	case t.events <- e:
 		return true
 	default:
-		telemetryPredictorErrors.WithLabelValues("dropped").Inc()
+		t.metrics.predictorErrors.WithLabelValues("dropped").Inc()
 		t.totals.dropped.Add(1)
 		return false
 	}
@@ -263,11 +293,47 @@ func parseReport(h http.Header) upstreamReport {
 	return r
 }
 
+// deduce works out who answered from the answer itself, when the upstream does
+// not say. nirn-proxy, in any version, marks the 429s it makes with
+// Generated-By-Proxy and passes on Discord's headers; every answer of Discord
+// has a Cf-Ray. Nothing in an answer says how long the request had waited.
+func (t *Telemetry) deduce(r *upstreamReport, status int, h http.Header) {
+	if r.known {
+		return
+	}
+	ray := h.Get("Cf-Ray") != ""
+	if ray && !t.passesRay.Load() {
+		t.passesRay.Store(true)
+	}
+	marked := h.Get("Generated-By-Proxy") == "true"
+	if !marked && (ray || hasRateLimitHeaders(h)) {
+		r.known, r.inferred, r.sent = true, true, true
+		return
+	}
+	if !marked && !t.passesRay.Load() {
+		return
+	}
+	switch status {
+	case 401:
+		r.reason = reasonToken
+	case 404:
+		r.reason = reasonWebhook
+	case 429:
+		r.reason = "unknown"
+	default:
+		// An error of the upstream's: Discord may have had the request.
+		r.failed = true
+		return
+	}
+	r.known, r.inferred = true, true
+}
+
 // response sees an answer before its client does, takes the upstream's report
 // out of it, and passes it on to the prediction.
 func (t *Telemetry) response(resp *http.Response) error {
 	x, _ := resp.Request.Context().Value(exchangeKey{}).(*exchange)
 	a := &upstreamAnswer{at: time.Now(), status: resp.StatusCode, report: parseReport(resp.Header)}
+	t.deduce(&a.report, a.status, resp.Header)
 	for _, name := range []string{proxySentHeader, proxyWaitHeader, proxyReasonHeader} {
 		resp.Header.Del(name)
 	}
@@ -332,7 +398,7 @@ func (t *Telemetry) failed(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		return // the client left
 	}
-	telemetryUpstreamErrors.Inc()
+	t.metrics.upstreamErrors.Inc()
 	t.totals.upstreamErrors.Add(1)
 	logger.WithField("function", "telemetry").Error("upstream did not answer: ", redactURLError(err, r.URL.Path))
 	w.Header().Set("content-type", "application/json")
@@ -389,32 +455,46 @@ func (t *Telemetry) settled(o *observed) {
 		reason = reasonNone
 	}
 	detail := "full"
-	if !a.report.known {
+	switch {
+	case !a.report.known:
 		detail = "degraded"
+	case a.report.inferred:
+		detail = "inferred"
 	}
-	telemetryRequests.WithLabelValues(route, method, detail).Inc()
-	telemetryDecisions.WithLabelValues(route, method, action, reason).Inc()
+	// What the upstream's wait is known to be within, when it does not say.
+	atMost := a.report.wait
+	if !a.report.waited {
+		atMost = a.at.Sub(o.at)
+	}
+	t.metrics.requests.WithLabelValues(route, method, detail).Inc()
+	t.metrics.decisions.WithLabelValues(route, method, action, reason).Inc()
 	if !o.refused {
-		telemetryWait.WithLabelValues("predicted").Observe(waited.Seconds())
+		t.metrics.wait.WithLabelValues("predicted").Observe(waited.Seconds())
 	}
 	if a.report.waited {
-		telemetryWait.WithLabelValues("actual").Observe(a.report.wait.Seconds())
+		t.metrics.wait.WithLabelValues("actual").Observe(a.report.wait.Seconds())
+	} else {
+		t.metrics.wait.WithLabelValues("at_most").Observe(atMost.Seconds())
 	}
 
 	tot.mu.Lock()
 	defer tot.mu.Unlock()
-	tot.requests[detail == "full"]++
+	tot.requests[detail]++
 	tot.actions[action]++
-	tot.actual += a.report.wait
+	times := &tot.reported
+	if !a.report.waited {
+		times = &tot.unreported
+	}
+	times.upstream += atMost
 	if !o.refused {
-		tot.predicted += waited
+		times.predicted += waited
 	}
 
 	outcome, upstream := "", ""
 	switch {
 	case a.report.known && !a.report.sent:
 		upstream = "refused"
-		telemetryRefused.WithLabelValues(route, method, a.report.reason, action).Inc()
+		t.metrics.refused.WithLabelValues(route, method, a.report.reason, action).Inc()
 		tot.refused[action]++
 		if action != "refuse" {
 			outcome = "nirn would " + action
@@ -425,15 +505,18 @@ func (t *Telemetry) settled(o *observed) {
 		if o.swapped || o.avoided() {
 			nirn = "avoided"
 		}
-		if a.report.known || hasRateLimitHeaders(a.header) && a.header.Get("Generated-By-Proxy") == "" {
-			telemetry429.WithLabelValues(route, method, scopeLabel(a.header), nirn).Inc()
+		if a.report.known {
+			t.metrics.discord429.WithLabelValues(route, method, scopeLabel(a.header), nirn).Inc()
 			tot.discord429[nirn]++
 		} else {
 			upstream = "429 of unknown origin"
-			telemetryUnattributed429.WithLabelValues(route, method, nirn).Inc()
+			t.metrics.unattributed.WithLabelValues(route, method, nirn).Inc()
 			tot.unattributed[nirn]++
 		}
 		outcome = nirn
+	case a.report.failed:
+		t.metrics.upstreamErrors.Inc()
+		tot.upstreamErrors.Add(1)
 	default:
 		upstream = "sent"
 		if o.refused {
@@ -442,8 +525,8 @@ func (t *Telemetry) settled(o *observed) {
 			}
 			break
 		}
-		if extra := waited - a.report.wait; extra >= holdFrom && !o.swapped {
-			telemetryUnneeded.WithLabelValues(reason).Observe(extra.Seconds())
+		if extra := waited - atMost; extra >= holdFrom && !o.swapped {
+			t.metrics.unneeded.WithLabelValues(reason, detail).Observe(extra.Seconds())
 			tot.unneeded++
 			tot.unneededFor += extra
 			outcome = "nirn would hold"
@@ -457,7 +540,7 @@ func (t *Telemetry) settled(o *observed) {
 		logger.WithFields(logrus.Fields{
 			"route": route, "method": method, "status": a.status, "upstream": upstream, "outcome": outcome,
 			"nirn": action, "nirnReason": reason, "nirnWaitMs": waited.Milliseconds(),
-			"upstreamWaitMs": a.report.wait.Milliseconds(), "upstreamReason": a.report.reason, "detail": detail,
+			"upstreamWaitMs": atMost.Milliseconds(), "upstreamWaitKnown": a.report.waited, "upstreamReason": a.report.reason, "detail": detail,
 		}).Info("Telemetry disagreement")
 	}
 }
@@ -486,22 +569,24 @@ func methodLabel(method string) string {
 type telemetryTotals struct {
 	panics, dropped, upstreamErrors atomic.Int64
 
-	mu                sync.Mutex
-	since             time.Time
-	requests          map[bool]int64
-	actions           map[string]int64
-	discord429        map[string]int64
-	unattributed      map[string]int64
-	refused           map[string]int64
-	unneeded          int64
-	unneededFor       time.Duration
-	predicted, actual time.Duration
-	routes            map[string]int64
+	mu           sync.Mutex
+	since        time.Time
+	requests     map[string]int64
+	actions      map[string]int64
+	discord429   map[string]int64
+	unattributed map[string]int64
+	refused      map[string]int64
+	unneeded     int64
+	unneededFor  time.Duration
+	// reported covers the requests whose wait the upstream told, unreported
+	// the others: Discord's time is then in the upstream's.
+	reported, unreported struct{ predicted, upstream time.Duration }
+	routes               map[string]int64
 }
 
 func (s *telemetryTotals) init() {
 	s.since = time.Now()
-	s.requests = map[bool]int64{}
+	s.requests = map[string]int64{}
 	s.actions, s.discord429, s.unattributed = map[string]int64{}, map[string]int64{}, map[string]int64{}
 	s.refused, s.routes = map[string]int64{}, map[string]int64{}
 }
@@ -515,14 +600,15 @@ func (s *telemetryTotals) String() string {
 		fmt.Fprintf(&b, "%-28s "+format+"\n", append([]any{name}, args...)...)
 	}
 	fmt.Fprintf(&b, "nirn telemetry over %v (an estimate, see docs/TELEMETRY.md)\n", time.Since(s.since).Round(time.Second))
-	line("requests", "%d compared in full, %d degraded", s.requests[true], s.requests[false])
+	line("requests", "%d compared in full, %d inferred, %d degraded", s.requests["full"], s.requests["inferred"], s.requests["degraded"])
 	line("nirn would have", "sent %d, held %d, refused %d", s.actions["send"], s.actions["hold"], s.actions["refuse"])
 	line("429 from Discord", "%d avoided by nirn, %d missed", s.discord429["avoided"], s.discord429["missed"])
 	line("429 of unknown origin", "%d avoided by nirn, %d missed", s.unattributed["avoided"], s.unattributed["missed"])
 	line("refused by the upstream", "nirn would have sent %d, held %d, refused %d", s.refused["send"], s.refused["hold"], s.refused["refuse"])
-	line("held by nirn for nothing", "%d, %v in all", s.unneeded, round(s.unneededFor))
-	line("wait in all", "%v predicted, %v actual", round(s.predicted), round(s.actual))
-	line("upstream did not answer", "%d", s.upstreamErrors.Load())
+	line("held by nirn for nothing", "%d, %v at least in all", s.unneeded, round(s.unneededFor))
+	line("wait in all", "%v predicted, %v actual", round(s.reported.predicted), round(s.reported.upstream))
+	line("wait the upstream hides", "%v predicted, at most %v, Discord's time included", round(s.unreported.predicted), round(s.unreported.upstream))
+	line("upstream failed", "%d", s.upstreamErrors.Load())
 	line("prediction", "%d panics, %d events dropped", s.panics.Load(), s.dropped.Load())
 
 	names := make([]string, 0, len(s.routes))

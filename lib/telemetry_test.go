@@ -21,7 +21,7 @@ func telemetryOver(t *testing.T, upstream http.Handler) (string, *Telemetry) {
 	srv := httptest.NewServer(upstream)
 	t.Cleanup(srv.Close)
 	pointAt(t, srv)
-	tel := NewTelemetry(TelemetryTransport(""), 1)
+	tel := NewTelemetry(TelemetryTransport(""), 1, nil)
 	front := httptest.NewServer(tel.Handler())
 	t.Cleanup(front.Close)
 	return front.URL, tel
@@ -121,7 +121,7 @@ func TestTelemetrySurvivesItsPrediction(t *testing.T) {
 func TestTelemetryAnswersForAnUpstreamThatIsDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	pointAt(t, srv)
-	front := httptest.NewServer(NewTelemetry(TelemetryTransport(""), 0).Handler())
+	front := httptest.NewServer(NewTelemetry(TelemetryTransport(""), 0, nil).Handler())
 	defer front.Close()
 	srv.Close()
 	resp, err := http.Post(front.URL+telemetryRoute, "application/json", strings.NewReader("{}"))
@@ -154,7 +154,7 @@ func TestTelemetryCountsWhatNirnAvoids(t *testing.T) {
 		}
 	}))
 	const route = "/channels/{channel_id}/typing"
-	counter := telemetry429.WithLabelValues(route, "POST", "user", "avoided")
+	counter := tel.metrics.discord429.WithLabelValues(route, "POST", "user", "avoided")
 	before := testutil.ToFloat64(counter)
 	for i := 0; i < 2; i++ {
 		req, _ := http.NewRequest("POST", url+"/api/v10/channels/203039963636301824/typing", nil)
@@ -184,7 +184,7 @@ func TestTelemetryWithASilentUpstream(t *testing.T) {
 	}))
 	http.Get(url + telemetryRoute)
 	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(tel.totals.String(), "0 compared in full, 1 degraded") && time.Now().Before(deadline) {
+	for !strings.Contains(tel.totals.String(), "0 compared in full, 0 inferred, 1 degraded") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if got := tel.totals.String(); !strings.Contains(got, "429 of unknown origin        0 avoided by nirn, 1 missed") {
@@ -215,7 +215,7 @@ func TestTelemetryDoesNotTidyPaths(t *testing.T) {
 func TestTelemetryGetsOverALostAnswer(t *testing.T) {
 	s := newScript()
 	lost := s.arrive(0, "POST", telemetryRoute, "Bot a")
-	tel := &Telemetry{events: make(chan *telemetryEvent)} // full
+	tel := &Telemetry{events: make(chan *telemetryEvent), metrics: newTelemetryMetrics(nil)} // full
 	tel.publishAnswer(lost, &upstreamAnswer{at: s.at(50)})
 	next := s.arrive(1000, "POST", telemetryRoute, "Bot a")
 	s.answer(1100, next, 200, bucket(5, 4, "5"), "")
@@ -226,5 +226,86 @@ func TestTelemetryGetsOverALostAnswer(t *testing.T) {
 	s.m.sweep(s.at(3_600_000))
 	if len(s.m.queues) != 0 {
 		t.Error("the queue of a lost answer is never forgotten")
+	}
+}
+
+// An unmodified nirn-proxy in place says nothing of what it does: who answered
+// is read from its answer, and what cannot be is not made up.
+func TestTelemetryReadsAnotherNirn(t *testing.T) {
+	discord := map[string]string{"Cf-Ray": "1-CDG"}
+	limits := map[string]string{"X-RateLimit-Scope": "user", "X-RateLimit-Bucket": "b"}
+	own := map[string]string{"Generated-By-Proxy": "true", "X-RateLimit-Scope": "user"}
+	const refused, sent, failed, unknown = "refused", "sent", "failed", "unknown"
+	for _, c := range []struct {
+		name      string
+		passesRay bool // an earlier answer had a Cf-Ray
+		status    int
+		header    map[string]string
+		want      string
+	}{
+		{"accepted by Discord", false, 200, discord, sent},
+		{"refused by Discord", false, 429, limits, sent},
+		{"refused by Cloudflare", false, 429, discord, sent},
+		{"a 429 of nirn's", false, 429, own, refused},
+		{"a 401 of nirn's", true, 401, nil, refused},
+		{"a 401 of Discord's", true, 401, discord, sent},
+		{"a webhook nirn remembers", true, 404, nil, refused},
+		{"a timeout of nirn's", true, 408, nil, failed},
+		{"an error of nirn's", true, 500, nil, failed},
+		{"an error of Discord's", true, 500, discord, sent},
+		{"a 401 of anyone's", false, 401, nil, unknown},
+		{"a 204 of anyone's", false, 204, nil, unknown},
+	} {
+		tel := &Telemetry{}
+		tel.passesRay.Store(c.passesRay)
+		h := http.Header{}
+		for k, v := range c.header {
+			h.Set(k, v)
+		}
+		r := parseReport(h)
+		tel.deduce(&r, c.status, h)
+		got := unknown
+		switch {
+		case r.failed:
+			got = failed
+		case r.known && r.sent:
+			got = sent
+		case r.known:
+			got = refused
+		}
+		if got != c.want || r.known && !r.inferred || r.waited {
+			t.Errorf("%s: %+v, want %s", c.name, r, c.want)
+		}
+	}
+
+	// What the upstream says itself comes first.
+	r := upstreamReport{known: true}
+	(&Telemetry{}).deduce(&r, 200, http.Header{"Cf-Ray": {"1"}})
+	if r.sent || r.inferred {
+		t.Errorf("a report was overruled: %+v", r)
+	}
+}
+
+// Held as long by the proxy in place, whose wait is not known, a request is not
+// one nirn would hold for nothing: its whole time there may have been a wait.
+func TestTelemetryDoesNotGuessAWait(t *testing.T) {
+	tel := &Telemetry{metrics: newTelemetryMetrics(nil)}
+	tel.totals.init()
+	now := time.Now()
+	settle := func(held, took time.Duration, known bool) {
+		tel.settled(&observed{at: now, req: httptest.NewRequest("GET", "/", nil), send: now.Add(held), reason: reasonRoute,
+			answer: &upstreamAnswer{at: now.Add(took), status: 200, header: http.Header{}, report: upstreamReport{known: true, sent: true, inferred: !known, waited: known}}})
+	}
+	settle(5*time.Second, 5100*time.Millisecond, false)
+	if tel.totals.unneeded != 0 {
+		t.Errorf("a wait that may be the same counts as one for nothing")
+	}
+	settle(5*time.Second, 2*time.Second, false)
+	if tel.totals.unneeded != 1 || tel.totals.unneededFor != 3*time.Second {
+		t.Errorf("%d for nothing, %v, want 1 and 3s", tel.totals.unneeded, tel.totals.unneededFor)
+	}
+	settle(time.Second, 2*time.Second, true)
+	if got := tel.totals.String(); !strings.Contains(got, "1s predicted, 0s actual") || !strings.Contains(got, "10s predicted, at most 7.1s") {
+		t.Errorf("known and unknown waits are mixed:\n%s", got)
 	}
 }
