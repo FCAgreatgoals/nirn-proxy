@@ -106,6 +106,7 @@ type modelQueue struct {
 	shut       time.Time
 	shutReason string
 	free       time.Time // when the request before is answered
+	freeReason string
 	last       *observed // the last one nirn sent
 	pending    []*observed
 	unknown    bool // its webhook is
@@ -213,7 +214,7 @@ func (m *model) place(o *observed) {
 		}
 	}
 	if o.reserve == noReserve {
-		later(q.free, reasonQueue)
+		later(q.free, q.freeReason)
 	}
 	if q.known {
 		if !o.send.Before(q.full) {
@@ -241,7 +242,11 @@ func (m *model) place(o *observed) {
 	}
 	q.remaining--
 	if answered := o.send.Add(m.latency); o.reserve == noReserve || answered.After(q.free) {
-		q.free = answered
+		q.free, q.freeReason = answered, reasonQueue
+		if o.waited() >= holdFrom {
+			// Behind a held request, a request waits for the same thing.
+			q.freeReason = o.reason
+		}
 	}
 }
 
@@ -264,7 +269,7 @@ func (m *model) replace(q *modelQueue, now time.Time) {
 	}
 	// The one nirn sent last is still on its way for as long as an answer
 	// takes, unless this is its answer.
-	q.free = now
+	q.free, q.freeReason = now, reasonQueue
 	if last := q.last; last != nil && !(last.answer != nil && last.waited() < holdFrom) {
 		if answered := last.send.Add(m.latency); answered.After(now) {
 			q.free = answered
@@ -292,7 +297,10 @@ func (m *model) answered(o *observed) {
 	if q == nil {
 		return // its arrival was dropped
 	}
+	// Until now, the requests behind this one were waiting for its answer.
+	o.answer = nil
 	m.settle(q, a.at)
+	o.answer = a
 	if a.failed || a.report.known && !a.report.sent {
 		// Discord never saw it: nothing is learned, and the client will send
 		// it again, which is when it counts.
@@ -349,7 +357,7 @@ func (m *model) answered(o *observed) {
 			m.queues[key] = &next
 		}
 	})
-	if o.refused || !o.send.After(a.at) || o.send.Sub(a.at) > maxOpen || !slices.Contains(q.pending, o) {
+	if o.refused || o.gone || o.send.Sub(a.at) > maxOpen || !slices.Contains(q.pending, o) {
 		m.remove(o)
 		m.settled(o)
 	}
@@ -386,8 +394,9 @@ func (q *modelQueue) shutUntil(at time.Time, reason string) {
 func (m *model) settle(q *modelQueue, now time.Time) {
 	kept := q.pending[:0]
 	var done []*observed
+	waiting := false // for the answer to a request nirn has sent
 	for _, o := range q.pending {
-		if !o.gone && !o.refused && !o.send.After(now) {
+		if !o.gone && !o.refused && !o.send.After(now) && !(waiting && o.reserve == noReserve) {
 			o.gone = true
 			if q.known && !o.send.Before(q.whole) {
 				q.left, q.spent, q.whole = q.limit, 0, o.send.Add(q.period)
@@ -395,10 +404,11 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 			q.left--
 			q.spent++
 		}
-		if o.reserve == noReserve && !o.refused && !o.send.After(now) && (q.last == nil || !o.send.Before(q.last.send)) {
+		if o.gone && o.reserve == noReserve && (q.last == nil || !o.send.Before(q.last.send)) {
 			q.last = o
 		}
-		if o.answer != nil && (!o.send.After(now) || now.Sub(o.answer.at) > maxOpen) {
+		waiting = waiting || o.gone && o.answer == nil
+		if o.answer != nil && (o.gone || now.Sub(o.answer.at) > maxOpen) {
 			done = append(done, o)
 			continue
 		}
