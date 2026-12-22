@@ -374,15 +374,20 @@ func (m *QueueManager) DiscordRequestHandler(resp http.ResponseWriter, req *http
 	m.fulfillRequest(&resp, req, queueType, path, routingHash, token, reqStart)
 }
 
+// GetRequestRoutingInfo gives the hash that picks the node a request belongs
+// to in a cluster, the same whichever node works it out, and the name of the
+// queue it runs in there.
 func (m *QueueManager) GetRequestRoutingInfo(req *http.Request, token string) (routingHash uint64, path string, queueType QueueType) {
 	path = GetOptimisticBucketPath(req.URL.Path, req.Method)
 	// Before the routing hash: a request set apart by a sublimit lands in its
 	// own queue, on whichever node owns it.
 	path = sublimitPath(req, path)
 	path = interactionQueuePath(req, path)
+	// What this node learned of buckets names the queue, not the node that
+	// owns it: the others may not have learned it.
+	routingHash = HashCRC64(familyQueuePath(req, path))
 	path = bucketQueuePath(req, path)
 	queueType = NoAuth
-	routingHash = HashCRC64(path)
 
 	switch {
 	case HasAuthPrefix(token, "Bearer"):
@@ -448,7 +453,7 @@ func (m *QueueManager) fulfillRequest(resp *http.ResponseWriter, req *http.Reque
 		return
 	}
 
-	err = q.Queue(req, resp, path, pathHash)
+	err = q.Queue(req, resp, path)
 	if err != nil {
 		log := logEntry.WithField("function", "Queue")
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
