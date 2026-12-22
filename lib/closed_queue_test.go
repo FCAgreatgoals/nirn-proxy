@@ -27,3 +27,23 @@ func TestRequestOnAClosedQueueIsAnswered(t *testing.T) {
 		}
 	}
 }
+
+// A bearer token's queue evicted while it serves a request opens nothing
+// more: nobody would close it.
+func TestDestroyedQueueOpensNothing(t *testing.T) {
+	q := newTestQueue(&fakeDiscord{})
+	q.destroy()
+	q.queueChannelFrom("/late", &bucketState{})
+	if len(q.queues) != 0 {
+		t.Error("a destroyed queue opened another")
+	}
+	done, rec := q.queueHeld(context.Background(), reserveRoute, "0", "")
+	select {
+	case err := <-done:
+		if err == nil || rec.Code != 429 {
+			t.Errorf("status %d, error %v", rec.Code, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("never answered")
+	}
+}
