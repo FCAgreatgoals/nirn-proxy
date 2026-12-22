@@ -215,8 +215,19 @@ func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Du
 			for _, item := range ch.held {
 				item.count(lane)
 			}
+			if ch.isDraining() {
+				refuse(ch.release(0), wait, errDraining)
+				continue
+			}
 			if timer == nil {
 				wake(now.Add(wait))
+			}
+		}
+		draining, refused := ch.draining, (chan *QueueItem)(nil)
+		if ch.isDraining() {
+			draining = nil
+			if ordinary == nil {
+				refused = ch.ch
 			}
 		}
 
@@ -228,9 +239,33 @@ func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Du
 			ch.hold(item, ok)
 		case <-ch.wake:
 		case <-expired:
+		case <-draining:
+		case item, ok := <-refused:
+			if !ok {
+				stopTimer(timer)
+				return nil, false
+			}
+			refuse(item, time.Until(state.closed), errDraining)
 		}
 		stopTimer(timer)
 	}
+}
+
+var errDraining = errors.New("the proxy is shutting down, sending 429 for client to retry")
+
+func (ch *QueueChannel) isDraining() bool {
+	select {
+	case <-ch.draining:
+		return true
+	default:
+		return false
+	}
+}
+
+// refuse answers a request that has to wait with a 429 saying how long.
+func refuse(item *QueueItem, wait time.Duration, err error) {
+	writeProxy429(item.Res, max(wait, time.Second), "You are being rate limited.")
+	item.errChan <- err
 }
 
 func stopTimer(t *time.Timer) {
