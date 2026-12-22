@@ -164,6 +164,9 @@ func (m *QueueManager) routeRequest(addr string, req *http.Request) (*http.Respo
 		return nil, err
 	}
 	nodeReq.Header = req.Header.Clone()
+	if req.ContentLength > 0 {
+		nodeReq.ContentLength = req.ContentLength
+	}
 	nodeReq.Header.Set("nirn-routed-to", addr)
 
 	logger.WithFields(logrus.Fields{
