@@ -174,3 +174,20 @@ func TestTelemetryCountsWhatNirnAvoids(t *testing.T) {
 		t.Errorf("summary:\n%s", summary)
 	}
 }
+
+// A proxy that says nothing of what it does, and drops Discord's headers,
+// leaves the origin of its 429s unknown: they are not counted as Discord's.
+func TestTelemetryWithASilentUpstream(t *testing.T) {
+	url, tel := telemetryOver(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "1.5")
+		w.WriteHeader(429)
+	}))
+	http.Get(url + telemetryRoute)
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(tel.totals.String(), "0 compared in full, 1 degraded") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := tel.totals.String(); !strings.Contains(got, "429 of unknown origin        0 avoided by nirn, 1 missed") {
+		t.Errorf("summary:\n%s", got)
+	}
+}
