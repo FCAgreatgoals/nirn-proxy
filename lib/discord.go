@@ -184,7 +184,7 @@ func GetBotGlobalLimit(token string, user *BotUserResponse) (uint, error) {
 		return 50, nil
 	}
 
-	bot, err := doDiscordReq(context.Background(), "/api/v9/gateway/bot", "GET", nil, map[string][]string{"Authorization": {token}}, "")
+	bot, err := doDiscordReq(context.Background(), "/api/v9/gateway/bot", "GET", nil, 0, map[string][]string{"Authorization": {token}}, "")
 
 	if err != nil {
 		return 0, err
@@ -226,7 +226,7 @@ func GetBotUser(token string) (*BotUserResponse, error) {
 		return nil, errors.New("no token provided")
 	}
 
-	bot, err := doDiscordReq(context.Background(), "/api/v9/users/@me", "GET", nil, map[string][]string{"Authorization": {token}}, "")
+	bot, err := doDiscordReq(context.Background(), "/api/v9/users/@me", "GET", nil, 0, map[string][]string{"Authorization": {token}}, "")
 
 	if err != nil {
 		return nil, err
@@ -251,13 +251,19 @@ func GetBotUser(token string) (*BotUserResponse, error) {
 	return &s, nil
 }
 
-func doDiscordReq(ctx context.Context, path string, method string, body io.ReadCloser, header http.Header, query string) (*http.Response, error) {
+// doDiscordReq sends a request to Discord. length is the size of body when the
+// client announced it: left out, the body would go chunked, which costs
+// nothing to spare whatever sits between here and Discord.
+func doDiscordReq(ctx context.Context, path string, method string, body io.ReadCloser, length int64, header http.Header, query string) (*http.Response, error) {
 	discordReq, err := http.NewRequestWithContext(ctx, method, discordURL+path+"?"+query, body)
 	if err != nil {
 		return nil, err
 	}
 
 	discordReq.Header = header
+	if length > 0 {
+		discordReq.ContentLength = length
+	}
 	startTime := time.Now()
 	discordResp, err := client.Do(discordReq)
 
@@ -297,7 +303,7 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 	header := req.Header.Clone()
 	header.Del(reserveHeader)
 	header.Del(maxWaitHeader)
-	discordResp, err := doDiscordReq(ctx, req.URL.EscapedPath(), req.Method, req.Body, header, req.URL.RawQuery)
+	discordResp, err := doDiscordReq(ctx, req.URL.EscapedPath(), req.Method, req.Body, req.ContentLength, header, req.URL.RawQuery)
 
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
