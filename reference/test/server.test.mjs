@@ -131,6 +131,10 @@ test('a Discord that is slow or down is told apart', async () => {
     const got = await call(await listen(down), '/api/v10/gateway')
     assert.equal(got.status, 502)
     assert.equal(got.headers['x-proxy-sent'], 'false')
+    const cut = await setup((_, res) => res.destroy())
+    const lost = await call(cut.url, '/api/v10/gateway')
+    assert.equal(lost.status, 502)
+    assert.equal(lost.headers['x-proxy-sent'], 'true')
 })
 
 test('a client that leaves cancels its request', async () => {
