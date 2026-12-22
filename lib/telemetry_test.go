@@ -22,7 +22,7 @@ func telemetryOver(t *testing.T, upstream http.Handler) (string, *Telemetry) {
 	t.Cleanup(srv.Close)
 	pointAt(t, srv)
 	tel := NewTelemetry(TelemetryTransport(""), 1)
-	front := httptest.NewServer(tel.CreateMux())
+	front := httptest.NewServer(tel.Handler())
 	t.Cleanup(front.Close)
 	return front.URL, tel
 }
@@ -121,7 +121,7 @@ func TestTelemetrySurvivesItsPrediction(t *testing.T) {
 func TestTelemetryAnswersForAnUpstreamThatIsDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	pointAt(t, srv)
-	front := httptest.NewServer(NewTelemetry(TelemetryTransport(""), 0).CreateMux())
+	front := httptest.NewServer(NewTelemetry(TelemetryTransport(""), 0).Handler())
 	defer front.Close()
 	srv.Close()
 	resp, err := http.Post(front.URL+telemetryRoute, "application/json", strings.NewReader("{}"))
@@ -189,5 +189,23 @@ func TestTelemetryWithASilentUpstream(t *testing.T) {
 	}
 	if got := tel.totals.String(); !strings.Contains(got, "429 of unknown origin        0 avoided by nirn, 1 missed") {
 		t.Errorf("summary:\n%s", got)
+	}
+}
+
+// Paths a router would tidy up with a redirect go through as they are.
+func TestTelemetryDoesNotTidyPaths(t *testing.T) {
+	var got string
+	url, _ := telemetryOver(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Method + " " + r.RequestURI }))
+	for _, path := range []string{"/api/v10//channels/1/messages", "/api/v10/channels/../users/@me", "//api/v10/gateway", "/nirn/healthz/"} {
+		got = ""
+		req, _ := http.NewRequest("POST", url+path, strings.NewReader("{}"))
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || got != "POST "+path {
+			t.Errorf("%s: status %d, upstream received %q", path, resp.StatusCode, got)
+		}
 	}
 }

@@ -101,7 +101,7 @@ func main() {
 
 	manager := lib.NewQueueManager(bufferSize, maxBearerLruSize)
 
-	mux := manager.CreateMux()
+	var handler http.Handler = manager.CreateMux()
 	telemetry := lib.EnvGetBool("TELEMETRY_MODE", false)
 	if telemetry {
 		sample, err := strconv.ParseFloat(lib.EnvGet("TELEMETRY_LOG_SAMPLE", "0"), 64)
@@ -112,13 +112,13 @@ func main() {
 		if every := lib.EnvGetInt("TELEMETRY_SUMMARY_INTERVAL", 300); every > 0 {
 			go t.LogSummaries(time.Duration(every) * time.Second)
 		}
-		mux = t.CreateMux()
+		handler = t.Handler()
 		logger.Info("Telemetry mode: requests go to " + lib.DiscordURL() + " as they come, nothing is held or refused")
 	}
 
 	s := &http.Server{
 		Addr:              bindIp + ":" + port,
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       10 * time.Second,
 		// A request held back by its reserve is answered once its bucket
