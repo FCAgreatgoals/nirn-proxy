@@ -10,7 +10,7 @@ import (
 func answeredWith(method, path, bucket string) {
 	header := http.Header{}
 	header.Set("X-RateLimit-Bucket", bucket)
-	learnBucket(httptest.NewRequest(method, path, nil), header)
+	learnBucket(httptest.NewRequest(method, path, nil), routeOf(method, path, ""), header)
 }
 
 // Each interaction is answered on its own: a bucket seen on one callback must

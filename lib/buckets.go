@@ -64,18 +64,22 @@ func bucketQueuePath(req *http.Request, path string) string {
 // bucket must not take over.
 //
 // Reactions are already one queue per channel, and renames are set apart on
-// purpose, behind their sublimit. An interaction's callback is answered once,
+// purpose, behind their sublimit, as are deletes of old and fresh messages:
+// one route, but not one limit. An interaction's callback is answered once,
 // within three seconds, and its route has no major parameter: named after its
 // bucket, every click on the bot would wait for the one before it.
 func keepsOwnQueue(path string) bool {
 	return strings.Contains(path, "/reactions/") || strings.HasSuffix(path, renameSuffix) ||
+		strings.HasSuffix(path, oldMessageSuffix) || strings.HasSuffix(path, freshMessageSuffix) ||
 		(strings.HasPrefix(path, "/"+MajorInteractions+"/") && strings.HasSuffix(path, "/callback"))
 }
 
-// learnBucket records the bucket Discord answered a route with.
-func learnBucket(req *http.Request, header http.Header) {
+// learnBucket records the bucket Discord answered a route with, for a request
+// that ran in the queue path. One in a queue of its own teaches nothing: its
+// route stands for other requests too, which its bucket may not cover.
+func learnBucket(req *http.Request, path string, header http.Header) {
 	bucket := header.Get("X-RateLimit-Bucket")
-	if bucket == "" {
+	if bucket == "" || keepsOwnQueue(path) {
 		return
 	}
 	route, ok := routes.Match(req.Method, req.URL.Path)

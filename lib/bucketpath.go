@@ -16,6 +16,13 @@ const (
 	MajorInteractions = "interactions"
 )
 
+// Deletes of messages older than 14 days, or newer than 10 seconds, are
+// queued under these.
+const (
+	oldMessageSuffix   = "/!14dmsg"
+	freshMessageSuffix = "/!10smsg"
+)
+
 func IsSnowflake(str string) bool {
 	l := len(str)
 	if l < 17 || l > 20 {
@@ -142,9 +149,9 @@ func GetOptimisticBucketPath(url string, method string) string {
 				createdAt, _ := GetSnowflakeCreatedAt(part)
 				switch {
 				case createdAt.Before(time.Now().Add(-14 * 24 * time.Hour)):
-					bucket.WriteString("/!14dmsg")
+					bucket.WriteString(oldMessageSuffix)
 				case createdAt.After(time.Now().Add(-10 * time.Second)):
-					bucket.WriteString("/!10smsg")
+					bucket.WriteString(freshMessageSuffix)
 				default:
 					bucket.WriteString("/!")
 				}

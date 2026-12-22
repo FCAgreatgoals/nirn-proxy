@@ -388,7 +388,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			item.errChan <- err
 			continue
 		}
-		learnBucket(item.Req, resp.Header)
+		learnBucket(item.Req, path, resp.Header)
 		item.doneChan <- resp
 
 		trackInvalidRequest(resp.StatusCode, scope, q.identifier, path)
