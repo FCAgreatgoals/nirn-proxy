@@ -41,6 +41,9 @@ async function readBody(req, limit) {
     return Buffer.concat(chunks)
 }
 
+/** Failures from before anything was sent. */
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+
 /** The part of a body the library reads: whether a channel edit is a rename. */
 function bodyForLibrary(method, route, body) {
     if (method !== 'PATCH' || !/^\/channels\/\d+$/.test(route) || body.length > 1 << 20) return undefined
@@ -65,7 +68,6 @@ export function createReference({
             method: call.method, headers: call.headers, body: call.body.length > 0 ? call.body : null,
             signal, dispatcher: agent, responseHeaders: 'raw', headersTimeout: 0, bodyTimeout: 0
         })
-        call.answered = true
         const body = Buffer.from(await res.body.arrayBuffer())
         const headers = new Headers()
         const raw = []
@@ -188,7 +190,8 @@ export function createReference({
             report(true)
             own(504, 'Discord did not answer in time.')
         } else {
-            report(call.answered === true, 'other')
+            // Once connected, Discord may have counted it even if it said nothing.
+            report(call.sentAt !== undefined && !NOT_CONNECTED.has(failure?.code), 'other')
             console.error(`${req.method} ${REST.generateRouteData(route, req.method).bucketRoute}: ${failure?.code ?? failure?.name}`)
             own(502, 'Discord could not be reached.')
         }
