@@ -224,40 +224,49 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 	if q.user != nil {
 		botHash = HashCRC64(q.user.Id)
 	}
-	spend := func(ctx context.Context, reserve int) error {
+	spend := func(ctx context.Context, reserve int, try bool) (time.Duration, error) {
 		globalRouteTo := ""
 		if q.queueType != Bearer {
 			globalRouteTo = m.calculateRoute(botHash)
 		}
 		for globalRouteTo != "" {
-			err := m.clusterGlobalRateLimiter.FireGlobalRequest(ctx, globalRouteTo, botHash, q.botLimit, reserve)
+			wait, err := m.clusterGlobalRateLimiter.FireGlobalRequest(ctx, globalRouteTo, botHash, q.botLimit, reserve, try)
 			if err == nil {
-				return nil
+				return wait, nil
 			}
 			if !isDialError(err) {
 				ErrorCounter.Inc()
-				return err
+				return 0, err
 			}
 			m.setAside(globalRouteTo, logger.WithField("function", "FireGlobalRequest"))
 			globalRouteTo = m.calculateRoute(botHash)
 		}
-		m.clusterGlobalRateLimiter.Take(botHash, q.botLimit, reserve)
-		return nil
-	}
-	if q.user == nil {
-		q.takeGlobal = spend
-		return
+		if try {
+			return m.clusterGlobalRateLimiter.Try(botHash, q.botLimit, reserve), nil
+		}
+		return 0, m.clusterGlobalRateLimiter.Take(ctx, botHash, q.botLimit, reserve)
 	}
 	// Identifying the bot cost a request the limit never saw: the first
 	// request out spends it too.
 	var identified sync.Once
+	first := func(ctx context.Context) (err error) {
+		if q.user != nil {
+			identified.Do(func() { _, err = spend(ctx, noReserve, false) })
+		}
+		return err
+	}
 	q.takeGlobal = func(ctx context.Context, reserve int) error {
-		var err error
-		identified.Do(func() { err = spend(ctx, noReserve) })
-		if err != nil {
+		if err := first(ctx); err != nil {
 			return err
 		}
-		return spend(ctx, reserve)
+		_, err := spend(ctx, reserve, false)
+		return err
+	}
+	q.tryGlobal = func(ctx context.Context, reserve int) (time.Duration, error) {
+		if err := first(ctx); err != nil {
+			return 0, err
+		}
+		return spend(ctx, reserve, true)
 	}
 }
 
@@ -468,7 +477,15 @@ func (m *QueueManager) HandleGlobal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m.clusterGlobalRateLimiter.Take(botHash, uint(botLimit), reserve)
+	if r.Header.Get(globalTryHeader) != "" {
+		if wait := m.clusterGlobalRateLimiter.Try(botHash, uint(botLimit), reserve); wait > 0 {
+			// Rounded up: a millisecond short, the next try would fail again.
+			w.Header().Set(globalWaitHeader, strconv.FormatInt(wait.Milliseconds()+1, 10))
+		}
+	} else if m.clusterGlobalRateLimiter.Take(r.Context(), botHash, uint(botLimit), reserve) != nil {
+		// The node that asked is gone, and nothing was spent for it.
+		return
+	}
 	logger.Trace("Returned OK for global request")
 }
 

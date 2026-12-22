@@ -21,25 +21,40 @@ func NewClusterGlobalRateLimiter() *ClusterGlobalRateLimiter {
 	}
 }
 
-// Take spends one request of the bot's global limit, waiting for the next
-// window while there is none to spend, or none the reserve allows.
-func (c *ClusterGlobalRateLimiter) Take(botHash uint64, botLimit uint, reserve int) {
+// Take spends one request of the bot's global limit, waiting while there is
+// none to spend, or none the reserve allows. It gives up with ctx, having
+// spent nothing.
+func (c *ClusterGlobalRateLimiter) Take(ctx context.Context, botHash uint64, botLimit uint, reserve int) error {
 	bucket := c.getOrCreate(botHash, botLimit)
-	held := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		ok, wait := bucket.take(reserve, time.Now())
 		if ok {
-			return
-		}
-		if reserve != noReserve && !held {
-			held = true
-			ReserveHeld.WithLabelValues("global").Inc()
+			return nil
 		}
 		logger.WithFields(logrus.Fields{
 			"waitTime": wait,
 		}).Trace("Failed to grab global token, sleeping for a bit")
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
 	}
+}
+
+// Try spends one request of the bot's global limit if the reserve allows it,
+// and otherwise says how long to wait before trying again.
+func (c *ClusterGlobalRateLimiter) Try(botHash uint64, botLimit uint, reserve int) time.Duration {
+	ok, wait := c.getOrCreate(botHash, botLimit).take(reserve, time.Now())
+	if ok {
+		return 0
+	}
+	return max(wait, time.Millisecond)
 }
 
 func (c *ClusterGlobalRateLimiter) getOrCreate(botHash uint64, botLimit uint) *globalWindow {
@@ -60,10 +75,27 @@ func (c *ClusterGlobalRateLimiter) getOrCreate(botHash uint64, botLimit uint) *g
 	return b
 }
 
-func (c *ClusterGlobalRateLimiter) FireGlobalRequest(ctx context.Context, addr string, botHash uint64, botLimit uint, reserve int) error {
+// Between nodes, tryHeader asks the owner of a global limit not to wait, and
+// waitHeader is its answer when the reserve does not allow the request yet.
+const (
+	globalTryHeader  = "nirn-global-try"
+	globalWaitHeader = "nirn-global-wait-ms"
+)
+
+// globalTryTimeout bounds a try: its bucket waits for the answer.
+const globalTryTimeout = 5 * time.Second
+
+// FireGlobalRequest spends one request of a global limit another node owns.
+// With try set it does not wait there, and returns how long to.
+func (c *ClusterGlobalRateLimiter) FireGlobalRequest(ctx context.Context, addr string, botHash uint64, botLimit uint, reserve int, try bool) (time.Duration, error) {
+	if try {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, globalTryTimeout)
+		defer cancel()
+	}
 	globalReq, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/nirn/global", nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	globalReq.Header.Set("bot-hash", strconv.FormatUint(botHash, 10))
@@ -72,18 +104,23 @@ func (c *ClusterGlobalRateLimiter) FireGlobalRequest(ctx context.Context, addr s
 		// The node that owns the bot's global limit applies the reserve.
 		globalReq.Header.Set(reserveHeader, strconv.Itoa(reserve))
 	}
+	if try {
+		globalReq.Header.Set(globalTryHeader, "true")
+	}
 
 	// The node handling the request will only return if we grabbed a token or an error was thrown
 	resp, err := client.Do(globalReq)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
 	logger.Trace("Got go-ahead for global")
 
-	if err != nil {
-		return err
-	}
-
 	if resp.StatusCode != 200 {
-		return errors.New("global request failed with status " + resp.Status)
+		return 0, errors.New("global request failed with status " + resp.Status)
 	}
-
-	return nil
+	if ms, err := strconv.ParseInt(resp.Header.Get(globalWaitHeader), 10, 64); err == nil && ms > 0 {
+		return time.Duration(ms) * time.Millisecond, nil
+	}
+	return 0, nil
 }

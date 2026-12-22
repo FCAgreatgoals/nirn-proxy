@@ -104,6 +104,17 @@ type bucketState struct {
 	limit     int64
 	remaining int64
 	full      time.Time // when the bucket is whole again
+	// closed is until when nothing goes to Discord, reserve or not: an
+	// emptied bucket, or a refusal to wait out.
+	closed time.Time
+}
+
+// closeFor keeps the bucket shut for wait from now, never reopening it sooner
+// than already decided.
+func (s *bucketState) closeFor(wait time.Duration, now time.Time) {
+	if until := now.Add(wait); wait > 0 && until.After(s.closed) {
+		s.closed = until
+	}
 }
 
 func (s *bucketState) observe(limit, remaining int64, resetAfter time.Duration, now time.Time) {
@@ -119,71 +130,159 @@ func (s *bucketState) observe(limit, remaining int64, resetAfter time.Duration, 
 // request is what teaches the proxy its size. Past its reset a bucket is taken
 // as whole again; Discord's reset is when it is full, for token buckets too.
 func (s *bucketState) reserveWait(reserve int, now time.Time) time.Duration {
+	closed := max(0, s.closed.Sub(now))
 	if reserve == noReserve || !s.known || !now.Before(s.full) {
-		return 0
+		return closed
 	}
 	if admits(s.limit, s.remaining, reserve) {
-		return 0
+		return closed
 	}
-	return s.full.Sub(now)
+	return max(closed, s.full.Sub(now))
 }
 
 // next hands the bucket's goroutine its next request: ordinary traffic first,
-// then held back requests once the bucket leaves them room. Held requests wait
-// aside, so the ordinary ones behind them are never stuck in their wake, and
-// the lowest reserve goes first among them, the oldest first for equal ones:
-// a request that leaves less to others is the more urgent. Every held request
-// is watched, not only the first: each is answered its 429 as soon as its
-// bucket is known to stay short past its max wait, and leaves when its client
-// gives up. It returns false once the queue is closed.
-func (ch *QueueChannel) next(state *bucketState) (*QueueItem, bool) {
+// then held back requests once the bucket and the bot's global limit both
+// leave them room. Held requests wait aside, so the ordinary ones behind them
+// are never stuck in their wake, and the lowest reserve goes first among them,
+// the oldest first for equal ones: a request that leaves less to others is the
+// more urgent. Every held request is watched, not only the first: each is
+// answered its 429 as soon as it is known to be held past its max wait, and
+// leaves when its client gives up. It returns false once the queue is closed.
+//
+// spend tries to spend the global limit for a held request, and otherwise
+// says how long to wait. A held request leaves next with it already spent.
+func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Duration, error)) (*QueueItem, bool) {
 	for {
+		now := time.Now()
+		ordinary := ch.ch
+		if now.Before(state.closed) {
+			ordinary = nil
+		}
 		select {
-		case item, ok := <-ch.ch:
+		case item, ok := <-ordinary:
 			return item, ok
 		default:
 		}
 		ch.collect()
+		ch.settle(state, now, 0)
 
-		now := time.Now()
-		ch.settle(state, now)
-		if len(ch.held) == 0 {
-			select {
-			case item, ok := <-ch.ch:
-				return item, ok
-			case item, ok := <-ch.bulk:
-				ch.hold(item, ok)
+		var expired <-chan time.Time
+		var timer *time.Timer
+		wake := func(at time.Time) {
+			timer = time.NewTimer(time.Until(at))
+			expired = timer.C
+		}
+		if ordinary == nil {
+			wake(state.closed)
+		}
+		if len(ch.held) > 0 {
+			// Whether a request may go only grows as its reserve shrinks:
+			// if the lowest one cannot go, none can.
+			first := ch.held[0]
+			wait, lane := state.reserveWait(first.reserve, now), "bucket"
+			if wait <= 0 {
+				if wait = ch.globalWait(first, now); wait <= 0 {
+					var err error
+					if wait, err = spend(first); err != nil {
+						ch.release(0)
+						Generate429(first.Res)
+						first.errChan <- err
+						continue
+					}
+					if wait <= 0 {
+						ch.release(0)
+						return first, true
+					}
+					ch.globalFirst, ch.globalUntil = first, time.Now().Add(wait)
+					first.count("global")
+					// Some may now be known to be held for too long.
+					continue
+				}
+				lane = "global"
 			}
-			continue
+			for _, item := range ch.held {
+				item.count(lane)
+			}
+			if timer == nil {
+				wake(now.Add(wait))
+			}
 		}
 
-		// Whether a request may go only grows as its reserve shrinks: if
-		// the lowest one cannot go, none can.
-		first := ch.held[0]
-		wait := state.reserveWait(first.reserve, now)
-		if wait <= 0 {
-			ch.release(0)
-			return first, true
-		}
-		for _, item := range ch.held {
-			if !item.counted {
-				item.counted = true
-				ReserveHeld.WithLabelValues("bucket").Inc()
-			}
-		}
-		timer := time.NewTimer(wait)
 		select {
-		case item, ok := <-ch.ch:
-			timer.Stop()
+		case item, ok := <-ordinary:
+			stopTimer(timer)
 			return item, ok
 		case item, ok := <-ch.bulk:
-			timer.Stop()
 			ch.hold(item, ok)
 		case <-ch.wake:
-			timer.Stop()
-		case <-timer.C:
+		case <-expired:
+		}
+		stopTimer(timer)
+	}
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
+	}
+}
+
+// count records that a request was held, once, under what held it first.
+func (item *QueueItem) count(lane string) {
+	if !item.counted {
+		item.counted = true
+		ReserveHeld.WithLabelValues(lane).Inc()
+	}
+}
+
+// globalWait is how long the global limit is known to hold first back, from
+// the last time it was tried. Another request may have a smaller reserve, so
+// nothing is known of it.
+func (ch *QueueChannel) globalWait(first *QueueItem, now time.Time) time.Duration {
+	if ch.globalFirst != first {
+		return 0
+	}
+	return ch.globalUntil.Sub(now)
+}
+
+// attend runs wait, which blocks the bucket on behalf of an ordinary request,
+// and keeps answering the held ones meanwhile: those whose client gives up,
+// and those whose max wait runs out.
+func (ch *QueueChannel) attend(state *bucketState, wait func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- wait() }()
+	for {
+		ch.collect()
+		now := time.Now()
+		ch.settle(state, now, time.Millisecond)
+		var expired <-chan time.Time
+		var timer *time.Timer
+		if left, ok := ch.soonest(now); ok {
+			timer = time.NewTimer(left)
+			expired = timer.C
+		}
+		select {
+		case err := <-done:
+			stopTimer(timer)
+			return err
+		case item, ok := <-ch.bulk:
+			ch.hold(item, ok)
+		case <-ch.wake:
+		case <-expired:
+		}
+		stopTimer(timer)
+	}
+}
+
+// soonest is how long until the first of the held requests' max waits runs out.
+func (ch *QueueChannel) soonest(now time.Time) (time.Duration, bool) {
+	var left time.Duration
+	for i, item := range ch.held {
+		if l := item.queued.Add(item.maxWait).Sub(now); i == 0 || l < left {
+			left = l
 		}
 	}
+	return left, len(ch.held) > 0
 }
 
 // collect moves the requests waiting in the bulk lane among the held ones.
@@ -231,15 +330,28 @@ func (ch *QueueChannel) release(i int) *QueueItem {
 }
 
 // settle answers the held requests that must not wait any longer: those whose
-// client gave up, and those whose bucket stays short past their max wait.
-func (ch *QueueChannel) settle(state *bucketState, now time.Time) {
+// client gave up, and those known to be held past their max wait, by their
+// bucket or by the bot's global limit. atLeast is how long nothing can go for
+// another reason, zero if one that may go now is to be left to go.
+func (ch *QueueChannel) settle(state *bucketState, now time.Time, atLeast time.Duration) {
+	// What holds the first back holds all the others at least as long.
+	global := atLeast
+	if len(ch.held) > 0 {
+		global = max(global, ch.globalWait(ch.held[0], now))
+	}
 	for i := 0; i < len(ch.held); {
 		item := ch.held[i]
 		if err := item.Req.Context().Err(); err != nil {
 			ch.release(i).errChan <- err
 			continue
 		}
-		if wait := state.reserveWait(item.reserve, now); wait > 0 && now.Add(wait).Sub(item.queued) > item.maxWait {
+		wait := max(state.reserveWait(item.reserve, now), global)
+		if wait > 0 && now.Add(wait).Sub(item.queued) > item.maxWait {
+			if wait <= global {
+				// The global limit frees a little at a time: a window from
+				// now is a better guess than the next request to leave it.
+				wait = max(wait, time.Second)
+			}
 			refuseHeld(ch.release(i), wait)
 			continue
 		}
@@ -304,8 +416,8 @@ func (g *globalWindow) take(reserve int, now time.Time) (bool, time.Duration) {
 	return false, g.at(leave - 1).Add(g.window).Sub(now)
 }
 
-// refuseHeld answers a request that would be held past maxReserveHold with
-// a 429 telling its client when the bucket is whole again.
+// refuseHeld answers a request that would be held past its max wait with a 429
+// telling its client when to come back.
 func refuseHeld(item *QueueItem, wait time.Duration) {
 	ReserveRefused.Inc()
 	writeProxy429(item.Res, wait, "Held by "+reserveHeader+" for longer than its max wait.")
