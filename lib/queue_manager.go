@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -281,23 +282,28 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 	}
 	// Identifying the bot cost a request the limit never saw: the first
 	// request out spends it too.
-	var identified sync.Once
-	first := func(ctx context.Context) (err error) {
-		if q.user != nil {
-			identified.Do(func() { _, err = spend(ctx, noReserve, false) })
+	var owed atomic.Bool
+	owed.Store(q.user != nil)
+	first := func(ctx context.Context, try bool) (time.Duration, error) {
+		if !owed.CompareAndSwap(true, false) {
+			return 0, nil
 		}
-		return err
+		wait, err := spend(ctx, noReserve, try)
+		if err != nil || wait > 0 {
+			owed.Store(true) // still to pay
+		}
+		return wait, err
 	}
 	q.takeGlobal = func(ctx context.Context, reserve int) error {
-		if err := first(ctx); err != nil {
+		if _, err := first(ctx, false); err != nil {
 			return err
 		}
 		_, err := spend(ctx, reserve, false)
 		return err
 	}
 	q.tryGlobal = func(ctx context.Context, reserve int) (time.Duration, error) {
-		if err := first(ctx); err != nil {
-			return 0, err
+		if wait, err := first(ctx, true); err != nil || wait > 0 {
+			return wait, err
 		}
 		return spend(ctx, reserve, true)
 	}

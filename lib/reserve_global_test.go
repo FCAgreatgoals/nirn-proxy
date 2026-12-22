@@ -128,3 +128,30 @@ func TestAbandonedRequestSpendsNothing(t *testing.T) {
 		t.Errorf("%d requests reached Discord", fake.count())
 	}
 }
+
+// The bot's first request pays for its identification too, without waiting
+// for it when it must not wait.
+func TestMaxWaitBoundsTheFirstRequestOfABot(t *testing.T) {
+	fake := &fakeDiscord{}
+	q := newTestQueue(fake)
+	q.user = &BotUserResponse{Id: "203039963636301824"}
+	m := NewQueueManager(16, 16)
+	m.bindGlobal(q)
+	window := m.clusterGlobalRateLimiter.getOrCreate(HashCRC64(q.user.Id), q.botLimit)
+	window.lock(time.Now().Add(1500 * time.Millisecond))
+	start := time.Now()
+	done, rec := q.queueHeld(context.Background(), reserveRoute, "30", "0.5")
+	<-done
+	if d := time.Since(start); d > 300*time.Millisecond || rec.Code != 429 {
+		t.Errorf("status %d after %v", rec.Code, d)
+	}
+	window.mu.Lock()
+	window.lockedUntil = time.Time{}
+	window.mu.Unlock()
+	q.send(t, "GET", reserveRoute, "")
+	window.mu.Lock()
+	defer window.mu.Unlock()
+	if window.n != 2 {
+		t.Errorf("%d requests spent, want the identification and the request", window.n)
+	}
+}
