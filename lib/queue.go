@@ -52,6 +52,11 @@ type QueueChannel struct {
 	globalFirst *QueueItem
 	globalUntil time.Time
 	draining    <-chan struct{}
+	// handed is what other queues learned of this one's bucket since it last
+	// looked, and first an ordinary request taken from ch before it did.
+	handedMu sync.Mutex
+	handed   *bucketState
+	first    *QueueItem
 }
 
 type RequestQueue struct {
@@ -226,8 +231,8 @@ func (q *RequestQueue) getQueueChannel(path string) *QueueChannel {
 	return q.queueChannelFrom(path, &bucketState{})
 }
 
-// queueChannelFrom returns the queue of a path, starting from state if it did
-// not exist.
+// queueChannelFrom returns the queue of a path, which starts from state, or
+// takes it into account if it exists.
 func (q *RequestQueue) queueChannelFrom(path string, state *bucketState) *QueueChannel {
 	pathHash := HashCRC64(path)
 	t := time.Now()
@@ -247,6 +252,7 @@ func (q *RequestQueue) queueChannelFrom(path string, state *bucketState) *QueueC
 		go q.subscribe(ch, path, pathHash, state)
 	} else {
 		ch.lastUsed = t
+		ch.hand(state)
 	}
 	return ch
 }
