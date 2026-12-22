@@ -166,16 +166,21 @@ func (p passthrough) RoundTrip(req *http.Request) (*http.Response, error) {
 	return p.RoundTripper.RoundTrip(req)
 }
 
-// CreateMux serves the telemetry mode in place of the proxy's own routes.
-func (t *Telemetry) CreateMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.Handle("/", t)
-	mux.HandleFunc("/nirn/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
-	mux.HandleFunc("/nirn/telemetry", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("content-type", "text/plain; charset=utf-8")
-		io.WriteString(w, t.totals.String())
+// Handler serves the telemetry mode in place of the proxy's own routes. Not a
+// ServeMux: it answers a path with a double slash itself, with a redirect the
+// proxy in place would never have sent.
+func (t *Telemetry) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nirn/healthz":
+			w.WriteHeader(200)
+		case "/nirn/telemetry":
+			w.Header().Set("content-type", "text/plain; charset=utf-8")
+			io.WriteString(w, t.totals.String())
+		default:
+			t.ServeHTTP(w, r)
+		}
 	})
-	return mux
 }
 
 func (t *Telemetry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
