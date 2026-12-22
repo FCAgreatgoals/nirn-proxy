@@ -36,6 +36,27 @@ and a capture of real Discord responses taken through a transparent proxy.
 | 19 | A shared 429 that asks for far longer than the bucket's reset lets the next request through into the same refusal: a second prune within fifteen minutes is refused (30040, 899 s to wait) while the bucket announces a thousand requests left. Discord writes `Retry-After: 1` on every shared refusal and the wait only in the body's `retry_after` | bucketmap runs against Discord | none | fixed: the route holds for the longer of Retry-After and the body's `retry_after`, as a sublimit does, tested |
 | 20 | The global limit is spent when a request arrives, not when it leaves: requests that waited in their bucket's queue, or out a global lock, then reach Discord together, more than the limit in one second, and each global 429 locks the bot again. The request that identifies the bot was never counted either | reproduced: with every request spending the global limit as it arrived, a bot saturating it drew a global 429 every second and a half | none | fixed: spent right before each request goes, over a window that slides rather than restarts, the identification included, tested |
 
+## Found reviewing this branch
+
+Numbers go on from the table above. #21 to #23 and part of #29 were introduced by the fixes themselves.
+
+| # | Bug | Evidence | Found in | Status |
+|---|---|---|---|---|
+| 21 | A learned bucket gathered every interaction callback of the bot in one queue, each click waiting for the one before with three seconds to be answered | reproduced; every callback of a capture carries an `X-RateLimit-Bucket` | none | fixed: callbacks keep a queue each, tested |
+| 22 | A learned bucket gathered the deletes of old, fresh and other messages again, undoing #14, and each answer moved the others' queue | reproduced | none | fixed: they keep their queues and teach nothing of the others, tested |
+| 23 | A request held by its reserve on the global limit held its whole bucket, ignored its max wait and spent the limit after its client had left; an emptied bucket was slept through, deaf to max waits | reproduced | none | fixed: held aside on both limits, tested |
+| 24 | A request that met a queue being swept or evicted was never answered | reproduced | none | fixed, tested |
+| 25 | Identifying one bot held the manager's lock: a slow answer stopped every other bot. A failure stopped the bot itself, a 401 left it without an id, and one 401 in normal operation locked it until a restart | reproduced | none | fixed: identified apart, by its token if Discord fails; a refused token is answered 401 for 30 seconds, tested |
+| 26 | The sweep dropped queues that still held a request or a bucket | reproduced | none | fixed, tested |
+| 27 | A request that left without being answered, its client gone or timed out, was not counted in its bucket | reproduced | none | fixed, tested |
+| 28 | Webhook and interaction tokens were written to the log and in error answers | reproduced | none | fixed, tested |
+| 29 | In a cluster, each node routed by what it had learned itself, so one bucket could be served by two nodes; a global 429 stopped one node only | reproduced | none | fixed: routed by what all nodes know, the global limit's owner is told, tested |
+| 30 | All bearer tokens shared one global limit, and all routes of one token shared one queue | reproduced | none | fixed, tested |
+| 31 | With a client that accepts compressed answers, the wait of a shared refusal and unknown webhooks were not read | reproduced | none | fixed: Discord is only asked for gzip, which the proxy reads, tested |
+| 32 | On shutdown, waiting requests were cut off rather than answered | reproduced | none | fixed: a 429 to retry, tested |
+
+Smaller ones, each with its test: a body's size is forwarded, a repeated response header keeps all its values, and a queue renamed to its bucket keeps what it knew.
+
 Upstream queues ignore the HTTP method, which makes them coarser than Discord's buckets (`GET` and `POST` on a channel's messages share a queue). That only ever waits more than needed, never sends into a limit, so it is left as is. For the same reason, adding then removing a member role is already coordinated: both land in the same queue.
 
 ## Measured with bucketmap
