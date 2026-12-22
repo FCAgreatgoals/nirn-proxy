@@ -165,6 +165,28 @@ func TestModelForgetsWhatWasNeverSent(t *testing.T) {
 	}
 }
 
+// nirn never sends a request before the one ahead of it is answered, however
+// long that takes: of twelve, five go and the seven others wait for the reset,
+// as the current proxy says by refusing them.
+func TestModelWaitsForTheAnswerBefore(t *testing.T) {
+	s := newScript()
+	s.m.latency = 5 * time.Millisecond // far below what comes
+	var all []*observed
+	for i := 0; i < 12; i++ {
+		all = append(all, s.arrive(0, "POST", telemetryRoute, "Bot a"))
+	}
+	for i := 0; i < 5; i++ {
+		s.answer(200*(i+1), all[i], 200, bucket(5, 4-i, "5"), "")
+	}
+	for _, o := range all[5:] {
+		o.answer = &upstreamAnswer{at: s.at(1001), status: 429, header: http.Header{}, report: upstreamReport{known: true}}
+		s.m.answered(o)
+		if o.action() != "hold" || o.waited() < 5*time.Second || o.reason != reasonRoute {
+			t.Errorf("%s for %s, %v", o.action(), o.reason, o.waited())
+		}
+	}
+}
+
 // Steady traffic well under a token bucket's rate is never held, however long
 // it lasts.
 func TestModelDoesNotDrift(t *testing.T) {
