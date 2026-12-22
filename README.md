@@ -72,7 +72,7 @@ A request carrying `X-RateLimit-Reserve: N`, N from 1 to 100, leaves N percent o
 
 Requests held on one bucket go lowest reserve first, the oldest first for equal ones: a request that leaves less to others is the more urgent. Requests without the header always go before held ones.
 
-A held request keeps its connection open until it goes, or until its client gives up. `X-RateLimit-Reserve-Max-Wait: S` caps the hold at S seconds (decimals allowed), and `MAX_RESERVE_HOLD` caps every hold. If its bucket is known to be whole again only past that cap, the proxy answers at once with a 429 marked `generated-by-proxy`, whose `Retry-After` and `retry_after` say when to come back. Neither header reaches Discord, and a malformed value is refused with a 400.
+A held request keeps its connection open until it goes, or until its client gives up. `X-RateLimit-Reserve-Max-Wait: S` caps the hold at S seconds (decimals allowed), and `MAX_RESERVE_HOLD` caps every hold, on the bucket and on the global limit alike. As soon as a request is known to be held past that cap, the proxy answers at once with a 429 marked `generated-by-proxy`, whose `Retry-After` and `retry_after` say when to come back. A request held by the global limit is told to come back a second later. Neither header reaches Discord, and a malformed value is refused with a 400.
 
 ### Trying it beside the proxy you have
 
@@ -149,6 +149,10 @@ This will vary depending on your usage, how many unique routes you see, etc. For
 Note: 429s can produce two status: 429 Too Many Requests or 429 Shared. The latter is only produced for requests that return with the x-ratelimit-scope header set to "shared", which means they don't count towards the cloudflare firewall limit and thus should not be used for alerts, etc.
 
 The proxy has an internal endpoint located at `/nirn/healthz` for liveliness and readiness probes.
+
+On shutdown, requests that would wait get a 429 marked `generated-by-proxy` at once, and those already sent have twenty seconds to finish.
+
+The port has no authentication: whoever reaches it sends requests to Discord from its IP, and in a cluster can spend a bot's global limit through `/nirn/global`. Keep it on a private network.
 
 ### Profiling
 
