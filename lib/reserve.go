@@ -125,6 +125,18 @@ func (s *bucketState) observe(limit, remaining int64, resetAfter time.Duration, 
 	s.known, s.limit, s.remaining, s.full = true, limit, remaining, now.Add(resetAfter)
 }
 
+// unanswered counts a request that left and got no answer, its client gone or
+// Discord too slow: Discord may have counted it, and says nothing of it.
+func (s *bucketState) unanswered(now time.Time) {
+	if !s.known || !now.Before(s.full) {
+		return
+	}
+	s.remaining = max(0, s.remaining-1)
+	if s.remaining == 0 {
+		s.closeFor(s.full.Sub(now)+resetMargin, now)
+	}
+}
+
 // reserveWait is how long a request with this reserve must wait before the
 // bucket admits it. A bucket never answered yet admits at once: the first
 // request is what teaches the proxy its size. Past its reset a bucket is taken
