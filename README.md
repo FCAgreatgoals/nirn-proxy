@@ -119,7 +119,7 @@ During recovery periods or when nodes join/leave the cluster, you might notice i
 
 Global ratelimits are handled by a single node on the cluster, however this affinity is soft. There is no concept of leader or elections and if this node leaves, the cluster will simply pick a new one. This is a bottleneck and might increase tail latency, but the other options were either too complex, required an external storage, or would require quorum for the proxy to function. Webhooks and other requests with no token bypass this mechanism completely.
 
-The best deployment strategy for the cluster is to kill nodes one at a time, preferably with the replacement node already up.
+The best deployment strategy for the cluster is to kill nodes one at a time, preferably with the replacement node already up. While nodes of an older version remain, a request held by `X-RateLimit-Reserve` may ignore its max wait: an older owner of the global limit does not know how to answer without waiting.
 
 ### Bearer Tokens
 
