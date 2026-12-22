@@ -1,0 +1,19 @@
+{
+  "name": "nirn-reference",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Discord proxy around @discordjs/rest, for nirn-proxy's telemetry mode to be compared with",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@discordjs/rest": "2.6.3",
+    "undici": "6.29.2"
+  }
+}
