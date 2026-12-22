@@ -34,6 +34,11 @@ func (c *ClusterGlobalRateLimiter) Try(botHash uint64, botLimit uint, reserve in
 	return c.getOrCreate(botHash, botLimit).try(reserve)
 }
 
+// LockFor holds the bot's global limit shut for as long as a global 429 asked.
+func (c *ClusterGlobalRateLimiter) LockFor(botHash uint64, botLimit uint, wait time.Duration) {
+	c.getOrCreate(botHash, botLimit).lock(time.Now().Add(wait))
+}
+
 func (g *globalWindow) wait(ctx context.Context, reserve int) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -87,6 +92,8 @@ func (c *ClusterGlobalRateLimiter) getOrCreate(botHash uint64, botLimit uint) *g
 const (
 	globalTryHeader  = "nirn-global-try"
 	globalWaitHeader = "nirn-global-wait-ms"
+	// globalLockHeader tells the owner of a global 429, and for how long.
+	globalLockHeader = "nirn-global-lock-ms"
 )
 
 // globalTryTimeout bounds a try: its bucket waits for the answer.
@@ -130,4 +137,23 @@ func (c *ClusterGlobalRateLimiter) FireGlobalRequest(ctx context.Context, addr s
 		return time.Duration(ms) * time.Millisecond, nil
 	}
 	return 0, nil
+}
+
+// FireGlobalLock tells the node that owns a global limit that Discord refused
+// the bot globally: it lets none of the nodes' requests go meanwhile.
+func (c *ClusterGlobalRateLimiter) FireGlobalLock(addr string, botHash uint64, botLimit uint, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), globalTryTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/nirn/global", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("bot-hash", strconv.FormatUint(botHash, 10))
+	req.Header.Set("bot-limit", strconv.FormatUint(uint64(botLimit), 10))
+	req.Header.Set(globalLockHeader, strconv.FormatInt(wait.Milliseconds()+1, 10))
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }

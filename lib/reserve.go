@@ -386,6 +386,17 @@ type globalWindow struct {
 	sent []time.Time
 	head int
 	n    int
+	// lockedUntil is when a global 429 said to come back.
+	lockedUntil time.Time
+}
+
+// lock lets nothing out before until: Discord refused the bot globally.
+func (g *globalWindow) lock(until time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if until.After(g.lockedUntil) {
+		g.lockedUntil = until
+	}
 }
 
 func newGlobalWindow(capacity uint, window time.Duration) *globalWindow {
@@ -405,6 +416,9 @@ func (g *globalWindow) at(i int) time.Time {
 func (g *globalWindow) take(reserve int, now time.Time) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if now.Before(g.lockedUntil) {
+		return false, g.lockedUntil.Sub(now)
+	}
 	for g.n > 0 && !g.at(0).After(now.Add(-g.window)) {
 		g.head = (g.head + 1) % len(g.sent)
 		g.n--
