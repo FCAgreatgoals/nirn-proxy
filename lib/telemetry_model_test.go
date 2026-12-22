@@ -187,6 +187,25 @@ func TestModelWaitsForTheAnswerBefore(t *testing.T) {
 	}
 }
 
+// The current proxy may refuse a request before the answer that made it do so
+// gets here: the decision waits for it.
+func TestModelWaitsForTheReasonOfARefusal(t *testing.T) {
+	s := newScript()
+	first := s.arrive(0, "POST", telemetryRoute, "Bot a")
+	second := s.arrive(1, "POST", telemetryRoute, "Bot a")
+	second.answer = &upstreamAnswer{at: s.at(20), status: 429, header: http.Header{}, report: upstreamReport{known: true}}
+	s.m.answered(second)
+	s.answer(21, first, 200, bucket(5, 0, "5"), "")
+	s.m.tick(s.at(500))
+	if !s.done[second] || second.action() != "hold" || second.waited() < 5*time.Second {
+		t.Errorf("settled %v: %s, %v", s.done[second], second.action(), second.waited())
+	}
+	next := s.arrive(6000, "POST", telemetryRoute, "Bot a")
+	if next.action() != "send" {
+		t.Errorf("the refused request still counts: %s, %v", next.action(), next.waited())
+	}
+}
+
 // Steady traffic well under a token bucket's rate is never held, however long
 // it lasts.
 func TestModelDoesNotDrift(t *testing.T) {
