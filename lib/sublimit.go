@@ -119,7 +119,7 @@ func refusalWait(resp *http.Response) time.Duration {
 		var body struct {
 			RetryAfter float64 `json:"retry_after"`
 		}
-		if err == nil && json.Unmarshal(raw, &body) == nil && body.RetryAfter > wait {
+		if err == nil && json.Unmarshal(plainBody(resp.Header, raw), &body) == nil && body.RetryAfter > wait {
 			wait = body.RetryAfter
 		}
 	}

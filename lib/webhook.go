@@ -28,5 +28,5 @@ func isUnknownWebhook(resp *http.Response) bool {
 	var payload struct {
 		Code int `json:"code"`
 	}
-	return json.Unmarshal(body, &payload) == nil && payload.Code == codeUnknownWebhook
+	return json.Unmarshal(plainBody(resp.Header, body), &payload) == nil && payload.Code == codeUnknownWebhook
 }
