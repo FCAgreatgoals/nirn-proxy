@@ -494,41 +494,18 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 			}
 		}
 
-		// Prevent reaction bucket from being stuck
-		if resp.StatusCode == 429 && scope == "shared" && (path == "/channels/!/messages/!/reactions/!modify" || path == "/channels/!/messages/!/reactions/!/!") {
-			prevRem, prevReset = remaining, resetAfter
-			continue
+		wait, sublimit := closesFor(resp, path, scope, remaining, resetAfter)
+		if sublimit {
+			// Only this queue waits: renames have one of their own, so the
+			// channel's other edits keep flowing.
+			logger.WithFields(logrus.Fields{
+				"bucket":     redactPath(path),
+				"method":     item.Req.Method,
+				"holdFor":    wait,
+				"resetAfter": resetAfter,
+			}).Warn("Sublimit hit, holding this route until it lifts")
 		}
-
-		if remaining == 0 || resp.StatusCode == 429 {
-			// Only a reset Discord announced gets the margin: an answer
-			// without rate limit headers reads as nothing left and nothing
-			// to wait.
-			wait := resetAfter
-			if wait > 0 {
-				wait += resetMargin
-			}
-			if resp.StatusCode == 429 {
-				retry := refusalWait(resp)
-				if scope == "shared" && retry > wait {
-					// The resource's own limit, which the bucket's reset
-					// says nothing of: wait what Discord asked for.
-					wait = retry
-				}
-				if hold := sublimitHold(retry, scope, resetAfter); hold >= wait && hold > 0 {
-					// Only this queue sleeps: renames have one of their
-					// own, so the channel's other edits keep flowing.
-					wait = hold
-					logger.WithFields(logrus.Fields{
-						"bucket":     redactPath(path),
-						"method":     item.Req.Method,
-						"holdFor":    hold,
-						"resetAfter": resetAfter,
-					}).Warn("Sublimit hit, holding this route until it lifts")
-				}
-			}
-			state.closeFor(wait, time.Now())
-		}
+		state.closeFor(wait, time.Now())
 		// Last, so that the queue the route moves to starts from this state.
 		learnBucket(item.Req, path, resp.Header, func(name string) {
 			if name != path {
@@ -538,4 +515,36 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 		})
 		prevRem, prevReset = remaining, resetAfter
 	}
+}
+
+// closesFor is how long an answer shuts the queue it came to, and whether for
+// a limit its bucket does not announce.
+func closesFor(resp *http.Response, path, scope string, remaining int64, resetAfter time.Duration) (time.Duration, bool) {
+	refused := resp.StatusCode == 429
+	// Prevent reaction bucket from being stuck
+	if refused && scope == "shared" && (path == "/channels/!/messages/!/reactions/!modify" || path == "/channels/!/messages/!/reactions/!/!") {
+		return 0, false
+	}
+	if remaining != 0 && !refused {
+		return 0, false
+	}
+	// Only a reset Discord announced gets the margin: an answer without rate
+	// limit headers reads as nothing left and nothing to wait.
+	wait := resetAfter
+	if wait > 0 {
+		wait += resetMargin
+	}
+	if !refused {
+		return wait, false
+	}
+	retry := refusalWait(resp)
+	if scope == "shared" && retry > wait {
+		// The resource's own limit, which the bucket's reset says nothing
+		// of: wait what Discord asked for.
+		wait = retry
+	}
+	if hold := sublimitHold(retry, scope, resetAfter); hold >= wait && hold > 0 {
+		return hold, true
+	}
+	return wait, false
 }
