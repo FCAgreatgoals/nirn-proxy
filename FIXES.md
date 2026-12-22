@@ -53,7 +53,9 @@ Numbers go on from the table above. #21 to #23 and part of #29 were introduced b
 | 29 | In a cluster, each node routed by what it had learned itself, so one bucket could be served by two nodes; a global 429 stopped one node only | reproduced | none | fixed: routed by what all nodes know, the global limit's owner is told, tested |
 | 30 | All bearer tokens shared one global limit, and all routes of one token shared one queue | reproduced | none | fixed, tested |
 | 31 | With a client that accepts compressed answers, the wait of a shared refusal and unknown webhooks were not read | reproduced | none | fixed: Discord is only asked for gzip, which the proxy reads, tested |
-| 32 | On shutdown, waiting requests were cut off rather than answered | reproduced | none | fixed: a 429 to retry, tested |
+| 32 | On shutdown, waiting requests were cut off rather than answered | reproduced | none | fixed: a 429 to retry, those the global limit holds included, tested |
+| 33 | A route found to share a bucket that already had its queue did not tell it what its answer said: an emptied bucket was sent into once more | reproduced | none | fixed: the existing queue takes the strictest of both, tested |
+| 34 | A bearer token evicted while it served a request could leave a queue nobody closed | reproduced | none | fixed, tested |
 
 Smaller ones, each with its test: a body's size is forwarded, a repeated response header keeps all its values, and a queue renamed to its bucket keeps what it knew.
 
