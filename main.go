@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -101,6 +102,19 @@ func main() {
 	manager := lib.NewQueueManager(bufferSize, maxBearerLruSize)
 
 	mux := manager.CreateMux()
+	telemetry := lib.EnvGetBool("TELEMETRY_MODE", false)
+	if telemetry {
+		sample, err := strconv.ParseFloat(lib.EnvGet("TELEMETRY_LOG_SAMPLE", "0"), 64)
+		if err != nil || sample < 0 || sample > 1 {
+			logger.Fatal("TELEMETRY_LOG_SAMPLE must be a number from 0 to 1")
+		}
+		t := lib.NewTelemetry(lib.TelemetryTransport(outboundIp), sample)
+		if every := lib.EnvGetInt("TELEMETRY_SUMMARY_INTERVAL", 300); every > 0 {
+			go t.LogSummaries(time.Duration(every) * time.Second)
+		}
+		mux = t.CreateMux()
+		logger.Info("Telemetry mode: requests go to " + lib.DiscordURL() + " as they come, nothing is held or refused")
+	}
 
 	s := &http.Server{
 		Addr:              bindIp + ":" + port,
@@ -135,7 +149,11 @@ func main() {
 
 	// Wait for the http server to ready before joining the cluster
 	<-time.After(1 * time.Second)
-	initCluster(port, manager)
+	if !telemetry {
+		initCluster(port, manager)
+	} else if os.Getenv("CLUSTER_MEMBERS") != "" || os.Getenv("CLUSTER_DNS") != "" {
+		logger.Warn("Telemetry mode runs on a single node, ignoring the cluster settings")
+	}
 
 	<-done
 	logger.Info("Server received shutdown signal")

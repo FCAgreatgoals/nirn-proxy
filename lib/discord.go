@@ -42,6 +42,11 @@ func SetDiscordURL(raw string) error {
 	return nil
 }
 
+// DiscordURL is where requests are sent.
+func DiscordURL() string {
+	return discordURL
+}
+
 var contextTimeout time.Duration
 
 var peerClient = http.DefaultClient
