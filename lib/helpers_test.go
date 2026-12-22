@@ -81,10 +81,10 @@ func (q *RequestQueue) send(t *testing.T, method, path, body string) *httptest.R
 	}
 	req := httptest.NewRequest(method, path, reader)
 	req.Header.Set("Authorization", "Bot test")
-	routingHash, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
+	_, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
 	rec := httptest.NewRecorder()
 	var res http.ResponseWriter = rec
-	if err := q.Queue(req, &res, bucket, routingHash); err != nil {
+	if err := q.Queue(req, &res, bucket); err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	return rec

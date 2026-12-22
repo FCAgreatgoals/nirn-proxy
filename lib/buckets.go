@@ -46,18 +46,30 @@ func bucketQueuePath(req *http.Request, path string) string {
 	if !ok {
 		return path
 	}
-	major := route.MajorValue(req.URL.Path)
 	learnedBuckets.mu.RLock()
 	name := learnedBuckets.queueOf[learnedBuckets.ofRoute[req.Method+" "+route.Path]]
 	learnedBuckets.mu.RUnlock()
-	switch {
-	case name != "":
-	case route.Family != "":
-		name = "family/" + route.Family
-	default:
+	if name == "" {
+		return familyQueuePath(req, path)
+	}
+	return bucketQueueName(name, route.MajorValue(req.URL.Path))
+}
+
+func bucketQueueName(name, major string) string {
+	return "/!bucket/" + name + "/" + major
+}
+
+// familyQueuePath is bucketQueuePath with nothing learned: what the index
+// alone says, the same on every node.
+func familyQueuePath(req *http.Request, path string) string {
+	if keepsOwnQueue(path) {
 		return path
 	}
-	return "/!bucket/" + name + "/" + major
+	route, ok := routes.Match(req.Method, req.URL.Path)
+	if !ok || route.Family == "" {
+		return path
+	}
+	return bucketQueueName("family/"+route.Family, route.MajorValue(req.URL.Path))
 }
 
 // keepsOwnQueue says whether a path has a queue of its own that a learned

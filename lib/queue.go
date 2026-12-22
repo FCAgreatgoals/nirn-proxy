@@ -189,14 +189,14 @@ func safeSend(queue *QueueChannel, value *QueueItem) {
 	queue.ch <- value
 }
 
-func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path string, pathHash uint64) error {
+func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path string) error {
 	logger.WithFields(logrus.Fields{
 		"bucket": redactPath(path),
 		"path":   redactPath(req.URL.Path),
 		"method": req.Method,
 	}).Trace("Inbound request")
 
-	ch := q.getQueueChannel(path, pathHash)
+	ch := q.getQueueChannel(path)
 
 	// Buffered: safeSend answers on this goroutine, which only reads them after.
 	doneChan := make(chan *http.Response, 1)
@@ -217,7 +217,8 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 	}
 }
 
-func (q *RequestQueue) getQueueChannel(path string, pathHash uint64) *QueueChannel {
+func (q *RequestQueue) getQueueChannel(path string) *QueueChannel {
+	pathHash := HashCRC64(path)
 	t := time.Now()
 	q.Lock()
 	defer q.Unlock()

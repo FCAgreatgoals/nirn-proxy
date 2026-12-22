@@ -62,9 +62,9 @@ func (q *RequestQueue) sendReserved(t *testing.T, method, path, reserve string) 
 	if reserve != "" {
 		req.Header.Set(reserveHeader, reserve)
 	}
-	routingHash, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
+	_, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
 	var res http.ResponseWriter = httptest.NewRecorder()
-	if err := q.Queue(req, &res, bucket, routingHash); err != nil {
+	if err := q.Queue(req, &res, bucket); err != nil {
 		t.Errorf("%s %s: %v", method, path, err)
 	}
 }
@@ -147,10 +147,10 @@ func TestHeldRequestLeavesWhenItsClientGivesUp(t *testing.T) {
 	defer cancel()
 	req := httptest.NewRequest("GET", reserveRoute, nil).WithContext(ctx)
 	req.Header.Set(reserveHeader, "30")
-	routingHash, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
+	_, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
 	var res http.ResponseWriter = httptest.NewRecorder()
 	start := time.Now()
-	if err := q.Queue(req, &res, bucket, routingHash); err == nil {
+	if err := q.Queue(req, &res, bucket); err == nil {
 		t.Fatal("held request answered by Discord")
 	}
 	if d := time.Since(start); d > time.Second {
@@ -297,11 +297,11 @@ func TestReserveHeldPastTheLimitIsRefusedAtOnce(t *testing.T) {
 
 	req := httptest.NewRequest("GET", reserveRoute, nil)
 	req.Header.Set(reserveHeader, "30")
-	routingHash, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
+	_, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
 	rec := httptest.NewRecorder()
 	var res http.ResponseWriter = rec
 	start := time.Now()
-	if err := q.Queue(req, &res, bucket, routingHash); err == nil {
+	if err := q.Queue(req, &res, bucket); err == nil {
 		t.Fatal("no error for a refused request")
 	}
 	if d := time.Since(start); d > time.Second {
@@ -324,7 +324,7 @@ func TestReserveHeldPastTheLimitIsRefusedAtOnce(t *testing.T) {
 	res = httptest.NewRecorder()
 	held := httptest.NewRequest("GET", reserveRoute, nil).WithContext(ctx)
 	held.Header.Set(reserveHeader, "30")
-	if err := q.Queue(held, &res, bucket, routingHash); !errors.Is(err, context.DeadlineExceeded) {
+	if err := q.Queue(held, &res, bucket); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("within the limit: %v, want the request held until its client gave up", err)
 	}
 }
@@ -378,11 +378,11 @@ func (q *RequestQueue) queueHeld(ctx context.Context, path, reserve, maxWait str
 	if maxWait != "" {
 		req.Header.Set(maxWaitHeader, maxWait)
 	}
-	routingHash, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
+	_, bucket, _ := (&QueueManager{}).GetRequestRoutingInfo(req, "Bot test")
 	rec := httptest.NewRecorder()
 	var res http.ResponseWriter = rec
 	done := make(chan error, 1)
-	go func() { done <- q.Queue(req, &res, bucket, routingHash) }()
+	go func() { done <- q.Queue(req, &res, bucket) }()
 	return done, rec
 }
 
