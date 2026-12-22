@@ -82,3 +82,15 @@ func BenchmarkHotPath(b *testing.B) {
 		})
 	}
 }
+
+// The telemetry mode turned on, its network hop left out.
+func BenchmarkTelemetry(b *testing.B) {
+	r := hotRequests[0]
+	handler := NewTelemetry(instantDiscord{}, 0, nil).Handler()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req, _ := http.NewRequest(r.method, r.path, strings.NewReader(r.body))
+		req.Header = http.Header{"Authorization": {"Bot MQ.a.b"}, "Content-Type": {"application/json"}}
+		handler.ServeHTTP(&blankWriter{header: http.Header{}}, req)
+	}
+}

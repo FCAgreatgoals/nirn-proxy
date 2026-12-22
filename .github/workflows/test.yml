@@ -17,6 +17,8 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+      # Allocations are not what they are under the race detector.
+      - run: go test -run 'HotPathAllocations|TelemetryOff' ./lib
 
   reference:
     runs-on: ubuntu-latest
