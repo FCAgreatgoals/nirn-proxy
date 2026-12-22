@@ -51,6 +51,7 @@ type QueueChannel struct {
 	// first of held when it was last tried.
 	globalFirst *QueueItem
 	globalUntil time.Time
+	draining    <-chan struct{}
 }
 
 type RequestQueue struct {
@@ -77,6 +78,8 @@ type RequestQueue struct {
 	tryGlobal func(ctx context.Context, reserve int) (time.Duration, error)
 	// tellGlobal shares a global 429 with the bot's other queues.
 	tellGlobal func(wait time.Duration)
+	// draining is closed when the proxy shuts down.
+	draining <-chan struct{}
 }
 
 func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http.Response, error), token string, bufferSize int) (*RequestQueue, error) {
@@ -237,6 +240,7 @@ func (q *RequestQueue) queueChannelFrom(path string, state *bucketState) *QueueC
 			bulk:     make(chan *QueueItem, q.bufferSize),
 			wake:     make(chan struct{}, 1),
 			lastUsed: t,
+			draining: q.draining,
 		}
 		q.queues[pathHash] = ch
 		// It's important that we only have 1 goroutine per channel

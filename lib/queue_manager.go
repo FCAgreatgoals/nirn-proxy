@@ -36,6 +36,8 @@ type QueueManager struct {
 	queues                   map[string]*RequestQueue
 	identifying              map[string]*identification
 	refused                  refusedTokens
+	draining                 chan struct{}
+	drainOnce                sync.Once
 	bearerQueues             *lru.Cache
 	bearerMu                 sync.RWMutex
 	bufferSize               int
@@ -66,12 +68,17 @@ func NewQueueManager(bufferSize int, maxBearerLruSize int) *QueueManager {
 		bufferSize:               bufferSize,
 		cluster:                  nil,
 		clusterGlobalRateLimiter: NewClusterGlobalRateLimiter(),
+		draining:                 make(chan struct{}),
 	}
 
 	return q
 }
 
+// Shutdown answers a 429 to the requests that would wait, for their clients to
+// send them again elsewhere or later, and leaves the cluster. Those already on
+// their way to Discord are left to finish.
 func (m *QueueManager) Shutdown() {
+	m.drainOnce.Do(func() { close(m.draining) })
 	if m.cluster != nil {
 		m.cluster.Leave(30 * time.Second)
 	}
@@ -223,6 +230,7 @@ func writeProxy429(resp *http.ResponseWriter, wait time.Duration, message string
 // arrived, the limit let the requests that waited in their bucket's queue
 // reach Discord together, far more of them in a second than it allows.
 func (m *QueueManager) bindGlobal(q *RequestQueue) {
+	q.draining = m.draining
 	if q.identifier == "NoAuth" {
 		return
 	}
