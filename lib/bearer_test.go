@@ -26,3 +26,24 @@ func TestBearerRoutesAreQueuedApart(t *testing.T) {
 		t.Errorf("waited %v on another route's bucket", d)
 	}
 }
+
+// Each bearer token has its own global limit.
+func TestBearerTokensDoNotShareAGlobalLimit(t *testing.T) {
+	m := NewQueueManager(16, 16)
+	var queues []*RequestQueue
+	for _, token := range []string{"Bearer a", "Bearer b"} {
+		q, err := m.getOrCreateBearerQueue(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queues = append(queues, q)
+	}
+	for i := 0; i < 50; i++ {
+		if wait, _ := queues[0].tryGlobal(t.Context(), noReserve); wait > 0 {
+			t.Fatalf("request %d of the first token refused", i+1)
+		}
+	}
+	if wait, _ := queues[1].tryGlobal(t.Context(), noReserve); wait > 0 {
+		t.Error("the second token waits for the first")
+	}
+}
