@@ -66,6 +66,9 @@ type observed struct {
 	refused bool
 	booked  bool // holds a place in the bot's global window
 	gone    bool // nirn has sent it
+	// swapped marks a request Discord refused and one it took, when nirn
+	// would have sent the first and held the second: it sends as many.
+	swapped bool
 	// Bounds known when it arrived: what is learned from refusals later does
 	// not apply, for nirn may never have met them.
 	floor       time.Time
@@ -354,10 +357,38 @@ func (m *model) answered(o *observed) {
 			m.queues[key] = &next
 		}
 	})
-	if o.refused || o.gone || o.send.Sub(a.at) > maxOpen || !slices.Contains(q.pending, o) {
+	if o.refused || o.gone && !o.contested() || o.send.Sub(a.at) > maxOpen || !slices.Contains(q.pending, o) {
 		m.remove(o)
+		m.swap(o)
 		m.settled(o)
 	}
+}
+
+// swap looks, for a request Discord refused for its bucket and that nirn would
+// have sent, for one it took in the same bucket and that nirn still holds.
+func (m *model) swap(o *observed) {
+	if !o.contested() {
+		return
+	}
+	for _, p := range o.queue.pending {
+		if p.answer != nil && !p.swapped && !p.gone && !p.answer.neverSent() && p.answer.status != 429 && p.send.After(o.send) {
+			p.swapped, o.swapped = true, true
+			return
+		}
+	}
+}
+
+// contested says whether a request was refused for a bucket another one may
+// have taken its place in.
+func (o *observed) contested() bool {
+	scope := o.answer.header.Get("X-RateLimit-Scope")
+	return o.answer.status == 429 && scope != "shared" && scope != "global" && !o.avoided()
+}
+
+// avoided says whether nirn would have sent a refused request once the refusal
+// had lifted, or not at all.
+func (o *observed) avoided() bool {
+	return o.refused || !o.send.Before(o.answer.refusalLifts().Add(-liftTolerance))
 }
 
 // neverSent says whether the current proxy kept a request from Discord.
@@ -434,6 +465,10 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 			kept = append(kept, o)
 			continue
 		}
+		if o.answer != nil && now.Sub(o.answer.at) < refusalGrace && o.contested() {
+			kept = append(kept, o)
+			continue
+		}
 		if o.answer != nil && (o.gone || now.Sub(o.answer.at) > maxOpen) {
 			done = append(done, o)
 			continue
@@ -443,6 +478,7 @@ func (m *model) settle(q *modelQueue, now time.Time) {
 	clear(q.pending[len(kept):])
 	q.pending = kept
 	for _, o := range done {
+		m.swap(o)
 		m.settled(o)
 	}
 	if len(never) > 0 {

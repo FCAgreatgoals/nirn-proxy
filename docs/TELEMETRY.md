@@ -88,13 +88,16 @@ bucket, a bucket shut once emptied until its reset and a margin, a sliding
 global window per bot, sublimits, refusals waited out, and
 `X-RateLimit-Reserve`. The buckets are read from the answers that come back.
 
-A request nirn would still be holding when its answer arrives stays open: the
+A request the proxy refused is decided a tenth of a second later, once the
+answer that made it refuse has had time to come. A request nirn would still be holding when its answer arrives stays open: the
 answers to the requests before it, which nirn would have waited for, may push
 it further. Its own 429, which nirn would not have seen, never counts as
 something nirn knew.
 
 A 429 is `avoided` when nirn would have sent the request after the refusal had
-lifted, and `missed` otherwise.
+lifted, and `missed` otherwise. When Discord refused one request of a bucket and
+took a later one, nirn would have sent the first and held the second: as many
+went, so neither counts against it.
 
 ## What the numbers are not
 
