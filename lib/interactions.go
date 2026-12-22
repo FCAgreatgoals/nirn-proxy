@@ -12,7 +12,7 @@ const interactionTokenPrefix = "aW50ZXJhY3Rpb246"
 // trimAPIPrefix strips the query string and the /api or /api/vN prefix, leaving
 // the route itself.
 func trimAPIPrefix(path string) string {
-	path = strings.SplitN(path, "?", 2)[0]
+	path, _, _ = strings.Cut(path, "?")
 	if !strings.HasPrefix(path, "/api/") {
 		return path
 	}

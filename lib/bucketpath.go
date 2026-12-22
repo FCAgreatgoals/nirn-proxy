@@ -47,7 +47,7 @@ func IsNumericInput(str string) bool {
 
 func GetMetricsPath(route string) string {
 	route = GetOptimisticBucketPath(route, "")
-	var path = ""
+	var built strings.Builder
 	parts := strings.Split(route, "/")
 
 	if strings.HasPrefix(route, "/invite/!") {
@@ -57,12 +57,14 @@ func GetMetricsPath(route string) string {
 	for _, part := range parts {
 		if part == "" { continue }
 		if IsNumericInput(part) {
-			path += "/!"
+			built.WriteString("/!")
 		} else {
-			path += "/" + part
+			built.WriteByte('/')
+			built.WriteString(part)
 		}
 	}
 
+	path := built.String()
 	if !utf8.ValidString(path) {
 		logger.Warn("Non utf-8 path detected, Prometheus only supports utf-8, invalid runes will be replaced with @ in metrics. Path: " + path)
 		path = strings.ToValidUTF8(path, "@")
@@ -74,7 +76,7 @@ func GetMetricsPath(route string) string {
 func GetOptimisticBucketPath(url string, method string) string {
 	bucket := strings.Builder{}
 	bucket.WriteByte('/')
-	cleanUrl := strings.SplitN(url, "?", 2)[0]
+	cleanUrl, _, _ := strings.Cut(url, "?")
 	if strings.HasPrefix(cleanUrl, "/api/v") {
 		cleanUrl = strings.ReplaceAll(cleanUrl, "/api/v", "")
 		l := len(cleanUrl)

@@ -89,7 +89,7 @@ func keepsOwnQueue(path string) bool {
 // route stands for other requests too, which its bucket may not cover. before
 // is called with the name of the queue the route is about to run in.
 func learnBucket(req *http.Request, path string, header http.Header, before func(name string)) {
-	bucket := header.Get("X-RateLimit-Bucket")
+	bucket := header.Get("X-Ratelimit-Bucket")
 	if bucket == "" || keepsOwnQueue(path) {
 		return
 	}

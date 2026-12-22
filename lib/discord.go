@@ -318,8 +318,8 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 	// request reached Discord truncated to ".../reactions/".
 	// The reserve is for this proxy alone: Discord never sees it.
 	header := req.Header.Clone()
-	header.Del(reserveHeader)
-	header.Del(maxWaitHeader)
+	header.Del(reserveKey)
+	header.Del(maxWaitKey)
 	readableEncoding(header)
 	discordResp, err := doDiscordReq(ctx, req.URL.EscapedPath(), req.Method, req.Body, req.ContentLength, header, req.URL.RawQuery)
 

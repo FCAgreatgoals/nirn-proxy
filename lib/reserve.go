@@ -28,6 +28,13 @@ const reserveHeader = "X-RateLimit-Reserve"
 // a minute asks for its 429 before then, rather than finding nothing.
 const maxWaitHeader = "X-RateLimit-Reserve-Max-Wait"
 
+// The same names as net/http stores them, which spares rewriting them at each
+// request.
+var (
+	reserveKey = http.CanonicalHeaderKey(reserveHeader)
+	maxWaitKey = http.CanonicalHeaderKey(maxWaitHeader)
+)
+
 // noReserve marks ordinary traffic.
 const noReserve = -1
 
@@ -53,7 +60,7 @@ func MaxReserveHold() time.Duration {
 
 // parseReserve reads the reserve a request asks for. Zero is ordinary traffic.
 func parseReserve(h http.Header) (int, error) {
-	raw := strings.TrimSpace(h.Get(reserveHeader))
+	raw := strings.TrimSpace(h.Get(reserveKey))
 	if raw == "" {
 		return noReserve, nil
 	}
@@ -70,7 +77,7 @@ func parseReserve(h http.Header) (int, error) {
 // parseMaxWait reads how long a request may be held by its reserve: what it
 // asks for, never more than MAX_RESERVE_HOLD.
 func parseMaxWait(h http.Header) (time.Duration, error) {
-	raw := strings.TrimSpace(h.Get(maxWaitHeader))
+	raw := strings.TrimSpace(h.Get(maxWaitKey))
 	if raw == "" {
 		return maxReserveHold, nil
 	}

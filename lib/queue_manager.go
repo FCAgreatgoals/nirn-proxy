@@ -462,8 +462,8 @@ func (m *QueueManager) fulfillRequest(resp *http.ResponseWriter, req *http.Reque
 	}
 	routeTo := m.calculateRoute(pathHash)
 
-	routeToHeader := req.Header.Get("nirn-routed-to")
-	req.Header.Del("nirn-routed-to")
+	routeToHeader := req.Header.Get("Nirn-Routed-To")
+	req.Header.Del("Nirn-Routed-To")
 
 	if routeToHeader != "" {
 		RequestsRoutedRecv.Inc()

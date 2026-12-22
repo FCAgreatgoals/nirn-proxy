@@ -276,16 +276,17 @@ func parseHeaders(headers *http.Header, preferRetryAfter bool) (int64, int64, ti
 		return 0, 0, 0, false, errors.New("null headers")
 	}
 
-	limit := headers.Get("x-ratelimit-limit")
-	remaining := headers.Get("x-ratelimit-remaining")
-	resetAfter := headers.Get("x-ratelimit-reset-after")
-	retryAfter := headers.Get("retry-after")
+	// Named as net/http stores them: Get allocates to rewrite any other name.
+	limit := headers.Get("X-Ratelimit-Limit")
+	remaining := headers.Get("X-Ratelimit-Remaining")
+	resetAfter := headers.Get("X-Ratelimit-Reset-After")
+	retryAfter := headers.Get("Retry-After")
 	if resetAfter == "" || (preferRetryAfter && retryAfter != "") {
 		// Globals return no x-ratelimit-reset-after headers, shared ratelimits have a wrong reset-after
 		// this is the best option without parsing the body
-		resetAfter = headers.Get("retry-after")
+		resetAfter = headers.Get("Retry-After")
 	}
-	isGlobal := headers.Get("x-ratelimit-global") == "true"
+	isGlobal := headers.Get("X-Ratelimit-Global") == "true"
 
 	var resetParsed float64
 	var reset time.Duration = 0
@@ -469,7 +470,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 			continue
 		}
 
-		scope := resp.Header.Get("x-ratelimit-scope")
+		scope := resp.Header.Get("X-Ratelimit-Scope")
 
 		limit, remaining, resetAfter, isGlobal, err := parseHeaders(&resp.Header, scope != "user")
 		if err == nil && !isGlobal {
