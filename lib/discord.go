@@ -193,7 +193,7 @@ func GetBotGlobalLimit(token string, user *BotUserResponse) (uint, error) {
 	switch {
 	case bot.StatusCode == 401:
 		// In case a 401 is encountered, we return math.MaxUint32 to allow requests through to fail fast
-		return math.MaxUint32, errors.New("invalid token - nirn-proxy")
+		return math.MaxUint32, errInvalidToken
 	case bot.StatusCode == 429:
 		return 0, errors.New("429 on gateway/bot")
 	case bot.StatusCode == 500:
@@ -226,28 +226,34 @@ func GetBotUser(token string) (*BotUserResponse, error) {
 		return nil, errors.New("no token provided")
 	}
 
-	bot, err := doDiscordReq(context.Background(), "/api/v9/users/@me", "GET", nil, 0, map[string][]string{"Authorization": {token}}, "")
-
+	ctx, cancel := context.WithTimeout(context.Background(), contextTimeout)
+	defer cancel()
+	bot, err := doDiscordReq(ctx, "/api/v9/users/@me", "GET", nil, 0, map[string][]string{"Authorization": {token}}, "")
 	if err != nil {
 		return nil, err
 	}
+	defer bot.Body.Close()
+	trackInvalidRequest(bot.StatusCode, bot.Header.Get("x-ratelimit-scope"), "Internal", "/users/@me")
 
 	switch {
+	case bot.StatusCode == 401:
+		return nil, errInvalidToken
 	case bot.StatusCode == 429:
+		if _, _, wait, global, err := parseHeaders(&bot.Header, true); err == nil && global {
+			return nil, &globalLimitError{wait}
+		}
 		return nil, errors.New("429 on users/@me")
-	case bot.StatusCode == 500:
-		return nil, errors.New("500 on users/@me")
+	case bot.StatusCode != 200:
+		return nil, fmt.Errorf("%d on users/@me", bot.StatusCode)
 	}
-
-	body, _ := ioutil.ReadAll(bot.Body)
 
 	var s BotUserResponse
-
-	err = json.Unmarshal(body, &s)
-	if err != nil {
+	if err := json.NewDecoder(bot.Body).Decode(&s); err != nil {
 		return nil, err
 	}
-
+	if s.Id == "" {
+		return nil, errors.New("no user id on users/@me")
+	}
 	return &s, nil
 }
 
