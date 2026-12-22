@@ -81,6 +81,8 @@ type RequestQueue struct {
 	// tryGlobal does the same without waiting: it says how long to wait when
 	// the reserve does not allow it.
 	tryGlobal func(ctx context.Context, reserve int) (time.Duration, error)
+	// tryGlobalHere is tryGlobal, but fails rather than ask another node.
+	tryGlobalHere func(ctx context.Context, reserve int) bool
 	// tellGlobal shares a global 429 with the bot's other queues.
 	tellGlobal func(wait time.Duration)
 	// draining is closed when the proxy shuts down.
@@ -203,11 +205,13 @@ func safeSend(queue *QueueChannel, value *QueueItem) {
 }
 
 func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path string) error {
-	logger.WithFields(logrus.Fields{
-		"bucket": redactPath(path),
-		"path":   redactPath(req.URL.Path),
-		"method": req.Method,
-	}).Trace("Inbound request")
+	if logger.IsLevelEnabled(logrus.TraceLevel) {
+		logger.WithFields(logrus.Fields{
+			"bucket": redactPath(path),
+			"path":   redactPath(req.URL.Path),
+			"method": req.Method,
+		}).Trace("Inbound request")
+	}
 
 	ch := q.getQueueChannel(path)
 
@@ -378,6 +382,23 @@ func (q *RequestQueue) waitForGlobal(ctx context.Context, item *QueueItem) error
 	return q.takeGlobal(ctx, item.reserve)
 }
 
+// passesGlobal is waitForGlobal when there is nothing to wait for, nearly
+// always: it spends the global limit if that takes no wait, and otherwise
+// leaves it as it is and says no.
+func (q *RequestQueue) passesGlobal(ctx context.Context, item *QueueItem) bool {
+	switch {
+	case ctx.Err() != nil:
+		return false
+	case IsInteractionEndpoint(item.Req.URL.Path):
+		return true
+	case time.Now().UnixNano() < atomic.LoadInt64(q.globalLockedUntil):
+		return false
+	case q.takeGlobal == nil:
+		return true
+	}
+	return q.tryGlobalHere != nil && q.tryGlobalHere(ctx, item.reserve)
+}
+
 // spendHeld is waitForGlobal for a request held by its reserve: it never
 // waits, but says how long to.
 func (q *RequestQueue) spendHeld(item *QueueItem) (time.Duration, error) {
@@ -422,7 +443,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 		}
 
 		// A held request left its lane with the global limit already spent.
-		if item.reserve == noReserve {
+		if item.reserve == noReserve && !q.passesGlobal(ctx, item) {
 			err := ch.attend(ctx, state, func(ctx context.Context) error { return q.waitForGlobal(ctx, item) })
 			if err == errDraining {
 				// It still goes if it has nothing to wait for.

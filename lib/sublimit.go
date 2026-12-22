@@ -72,9 +72,12 @@ func renamesChannel(req *http.Request) bool {
 // sublimitPath returns the queue a request belongs to once sublimits are
 // accounted for.
 func sublimitPath(req *http.Request, path string) string {
+	if req.Method != http.MethodPatch {
+		return path
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	isChannel := len(parts) == 2 && parts[0] == MajorChannels
-	if req.Method == http.MethodPatch && isChannel && renamesChannel(req) {
+	if isChannel && renamesChannel(req) {
 		return path + renameSuffix
 	}
 	return path

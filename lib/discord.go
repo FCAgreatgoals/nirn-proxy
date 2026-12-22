@@ -302,7 +302,7 @@ func doDiscordReq(ctx context.Context, path string, method string, body io.ReadC
 			}
 		}
 
-		RequestHistogram.With(map[string]string{"route": route, "status": status, "method": method, "clientId": identifier.(string)}).Observe(elapsed)
+		RequestHistogram.WithLabelValues(method, status, route, identifier.(string)).Observe(elapsed)
 	}
 	return discordResp, err
 }
@@ -333,13 +333,15 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 		return nil, err
 	}
 
-	logger.WithFields(logrus.Fields{
-		"method": req.Method,
-		"path":   redactPath(req.URL.Path),
-		"status": discordResp.Status,
-		// TODO: Remove this when 429s are not a problem anymore
-		"discordBucket": discordResp.Header.Get("x-ratelimit-bucket"),
-	}).Debug("Discord request")
+	if logger.IsLevelEnabled(logrus.DebugLevel) {
+		logger.WithFields(logrus.Fields{
+			"method": req.Method,
+			"path":   redactPath(req.URL.Path),
+			"status": discordResp.Status,
+			// TODO: Remove this when 429s are not a problem anymore
+			"discordBucket": discordResp.Header.Get("x-ratelimit-bucket"),
+		}).Debug("Discord request")
+	}
 
 	err = CopyResponseToResponseWriter(discordResp, item.Res)
 

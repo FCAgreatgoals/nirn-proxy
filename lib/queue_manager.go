@@ -245,6 +245,7 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 		own := newGlobalWindow(q.botLimit, time.Second+globalWindowMargin)
 		q.takeGlobal = own.wait
 		q.tryGlobal = func(_ context.Context, reserve int) (time.Duration, error) { return own.try(reserve), nil }
+		q.tryGlobalHere = func(_ context.Context, reserve int) bool { return own.try(reserve) == 0 }
 		return
 	}
 	spend := func(ctx context.Context, reserve int, try bool) (time.Duration, error) {
@@ -307,6 +308,13 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 			return wait, err
 		}
 		return spend(ctx, reserve, true)
+	}
+	q.tryGlobalHere = func(ctx context.Context, reserve int) bool {
+		if m.calculateRoute(botHash) != "" {
+			return false
+		}
+		wait, err := q.tryGlobal(ctx, reserve)
+		return err == nil && wait == 0
 	}
 }
 
@@ -399,8 +407,9 @@ func (m *QueueManager) getOrCreateBearerQueue(token string) (*RequestQueue, erro
 func (m *QueueManager) DiscordRequestHandler(resp http.ResponseWriter, req *http.Request) {
 	reqStart := time.Now()
 	metricsPath := GetMetricsPath(req.URL.Path)
-	ConnectionsOpen.With(map[string]string{"route": metricsPath, "method": req.Method}).Inc()
-	defer ConnectionsOpen.With(map[string]string{"route": metricsPath, "method": req.Method}).Dec()
+	open := ConnectionsOpen.WithLabelValues(req.Method, metricsPath)
+	open.Inc()
+	defer open.Dec()
 
 	token := req.Header.Get("Authorization")
 	routingHash, path, queueType := m.GetRequestRoutingInfo(req, token)
