@@ -220,6 +220,12 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 }
 
 func (q *RequestQueue) getQueueChannel(path string) *QueueChannel {
+	return q.queueChannelFrom(path, &bucketState{})
+}
+
+// queueChannelFrom returns the queue of a path, starting from state if it did
+// not exist.
+func (q *RequestQueue) queueChannelFrom(path string, state *bucketState) *QueueChannel {
 	pathHash := HashCRC64(path)
 	t := time.Now()
 	q.Lock()
@@ -234,7 +240,7 @@ func (q *RequestQueue) getQueueChannel(path string) *QueueChannel {
 		}
 		q.queues[pathHash] = ch
 		// It's important that we only have 1 goroutine per channel
-		go q.subscribe(ch, path, pathHash)
+		go q.subscribe(ch, path, pathHash, state)
 	} else {
 		ch.lastUsed = t
 	}
@@ -367,7 +373,7 @@ func (q *RequestQueue) spendHeld(item *QueueItem) (time.Duration, error) {
 	return q.tryGlobal(item.Req.Context(), item.reserve)
 }
 
-func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64) {
+func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64, state *bucketState) {
 	// This function has 1 goroutine for each bucket path
 	// Locking here is not needed
 
@@ -377,7 +383,6 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 
 	// Fail fast path for webhook 404s
 	var ret404 = false
-	state := &bucketState{}
 	defer ch.dropHeld()
 	for {
 		ch.busyUntil.Store(max(state.closed.UnixNano(), state.full.UnixNano()))
@@ -440,7 +445,6 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			item.errChan <- err
 			continue
 		}
-		learnBucket(item.Req, path, resp.Header)
 		item.doneChan <- resp
 
 		trackInvalidRequest(resp.StatusCode, scope, q.identifier, path)
@@ -521,6 +525,13 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			}
 			state.closeFor(wait, time.Now())
 		}
+		// Last, so that the queue the route moves to starts from this state.
+		learnBucket(item.Req, path, resp.Header, func(name string) {
+			if name != path {
+				known := *state
+				q.queueChannelFrom(name, &known)
+			}
+		})
 		prevRem, prevReset = remaining, resetAfter
 	}
 }

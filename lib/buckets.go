@@ -88,8 +88,9 @@ func keepsOwnQueue(path string) bool {
 
 // learnBucket records the bucket Discord answered a route with, for a request
 // that ran in the queue path. One in a queue of its own teaches nothing: its
-// route stands for other requests too, which its bucket may not cover.
-func learnBucket(req *http.Request, path string, header http.Header) {
+// route stands for other requests too, which its bucket may not cover. before
+// is called with the name of the queue the route is about to run in.
+func learnBucket(req *http.Request, path string, header http.Header, before func(name string)) {
 	bucket := header.Get("X-RateLimit-Bucket")
 	if bucket == "" || keepsOwnQueue(path) {
 		return
@@ -100,15 +101,17 @@ func learnBucket(req *http.Request, path string, header http.Header) {
 	}
 	learnedBuckets.mu.Lock()
 	defer learnedBuckets.mu.Unlock()
-	learnedBuckets.ofRoute[req.Method+" "+route.Path] = bucket
-	if learnedBuckets.queueOf[bucket] == "" {
+	name := learnedBuckets.queueOf[bucket]
+	if name == "" {
 		// A bucket first met on a route of a known family runs in that
 		// family's queue, so that requests already queued under the family
 		// and those that follow meet in one place.
+		name = bucket
 		if route.Family != "" {
-			learnedBuckets.queueOf[bucket] = "family/" + route.Family
-		} else {
-			learnedBuckets.queueOf[bucket] = bucket
+			name = "family/" + route.Family
 		}
 	}
+	before(bucketQueueName(name, route.MajorValue(req.URL.Path)))
+	learnedBuckets.queueOf[bucket] = name
+	learnedBuckets.ofRoute[req.Method+" "+route.Path] = bucket
 }
