@@ -152,6 +152,70 @@ func (s *bucketState) reserveWait(reserve int, now time.Time) time.Duration {
 	return max(closed, s.full.Sub(now))
 }
 
+// merge takes in what another queue knows of the same bucket, keeping what
+// lets the least through.
+func (s *bucketState) merge(o *bucketState, now time.Time) {
+	if o.closed.After(s.closed) {
+		s.closed = o.closed
+	}
+	if !o.known || !now.Before(o.full) {
+		return
+	}
+	if !s.known || !now.Before(s.full) {
+		s.known, s.limit, s.remaining, s.full = true, o.limit, o.remaining, o.full
+		return
+	}
+	s.remaining = min(s.remaining, o.remaining)
+	if o.full.After(s.full) {
+		s.full = o.full
+	}
+}
+
+// hand gives the queue what another one learned of its bucket. A request
+// queued after this call is only sent once it was taken into account.
+func (ch *QueueChannel) hand(state *bucketState) {
+	if !state.known && state.closed.IsZero() {
+		return
+	}
+	ch.handedMu.Lock()
+	if ch.handed == nil {
+		ch.handed = &bucketState{}
+	}
+	ch.handed.merge(state, time.Now())
+	ch.handedMu.Unlock()
+	select {
+	case ch.wake <- struct{}{}:
+	default:
+	}
+}
+
+// takeHanded brings state up to date with what was handed.
+func (ch *QueueChannel) takeHanded(state *bucketState) {
+	ch.handedMu.Lock()
+	handed := ch.handed
+	ch.handed = nil
+	ch.handedMu.Unlock()
+	if handed != nil {
+		now := time.Now()
+		state.merge(handed, now)
+		ch.busyUntil.Store(max(state.closed.UnixNano(), state.full.UnixNano()))
+	}
+}
+
+// ready says whether an ordinary request just taken may go. What was handed
+// before it came may have shut the bucket: it is then kept aside, first.
+func (ch *QueueChannel) ready(state *bucketState, item *QueueItem, ok bool) bool {
+	if !ok {
+		return true
+	}
+	ch.takeHanded(state)
+	if !time.Now().Before(state.closed) {
+		return true
+	}
+	ch.first = item
+	return false
+}
+
 // next hands the bucket's goroutine its next request: ordinary traffic first,
 // then held back requests once the bucket and the bot's global limit both
 // leave them room. Held requests wait aside, so the ordinary ones behind them
@@ -165,13 +229,27 @@ func (s *bucketState) reserveWait(reserve int, now time.Time) time.Duration {
 // says how long to wait. A held request leaves next with it already spent.
 func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Duration, error)) (*QueueItem, bool) {
 	for {
+		ch.takeHanded(state)
 		now := time.Now()
 		ordinary := ch.ch
 		if now.Before(state.closed) {
 			ordinary = nil
 		}
+		if item := ch.first; item != nil {
+			if ordinary != nil {
+				ch.first = nil
+				return item, true
+			}
+			if ch.isDraining() {
+				ch.first = nil
+				refuse(item, state.closed.Sub(now), errDraining)
+			}
+		}
 		select {
 		case item, ok := <-ordinary:
+			if !ch.ready(state, item, ok) {
+				continue
+			}
 			return item, ok
 		default:
 		}
@@ -234,6 +312,9 @@ func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Du
 		select {
 		case item, ok := <-ordinary:
 			stopTimer(timer)
+			if !ch.ready(state, item, ok) {
+				continue
+			}
 			return item, ok
 		case item, ok := <-ch.bulk:
 			ch.hold(item, ok)
