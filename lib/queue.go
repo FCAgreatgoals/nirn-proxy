@@ -179,8 +179,8 @@ func (q *RequestQueue) tickSweep() {
 func safeSend(queue *QueueChannel, value *QueueItem) {
 	defer func() {
 		if recover() != nil {
-			value.errChan <- errors.New("failed to send due to closed channel, sending 429 for client to retry")
 			Generate429(value.Res)
+			value.errChan <- errors.New("failed to send due to closed channel, sending 429 for client to retry")
 		}
 	}()
 
@@ -200,8 +200,9 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 
 	ch := q.getQueueChannel(path, pathHash)
 
-	doneChan := make(chan *http.Response)
-	errChan := make(chan error)
+	// Buffered: safeSend answers on this goroutine, which only reads them after.
+	doneChan := make(chan *http.Response, 1)
+	errChan := make(chan error, 1)
 
 	// The queue manager has already refused a malformed reserve or max wait.
 	reserve, _ := parseReserve(req.Header)
