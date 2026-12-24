@@ -1,22 +1,32 @@
-# .github/workflows/release.yaml
+name: Binaries
 
-on: 
+on:
   release:
-    types: [created]
+    types: [published]
+
+permissions:
+  contents: write
 
 jobs:
-  releases-matrix:
-    name: Release Go Binary
+  binaries:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goos: [linux, windows]
-        goarch: ["386", amd64, arm]
     steps:
-    - uses: actions/checkout@v2
-    - uses: wangyoucao577/go-release-action@v1.49
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        goos: ${{ matrix.goos }}
-        goarch: ${{ matrix.goarch }}
-        binary_name: "nirn-proxy"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build and attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir out
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*} arch=${target#*/} bin=nirn-proxy
+            [ "$os" = windows ] && bin=nirn-proxy.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags '-s -w' -tags timetzdata -o "$bin" .
+            tar -czf "out/nirn-proxy-$TAG-$os-$arch.tar.gz" "$bin" LICENSE README.md CONFIG.md
+            rm "$bin"
+          done
+          cd out && sha256sum *.tar.gz > checksums.txt
+          gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY"

@@ -39,6 +39,7 @@ func BenchmarkManual(b *testing.B) {
 }
 
 var r = regexp.MustCompile(`^[0-9]+$`)
+
 func BenchmarkRegexInt(b *testing.B) {
 	b.ReportAllocs()
 	for n := 0; n < b.N; n++ {

@@ -3,17 +3,25 @@ package lib
 import (
 	"encoding/base64"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	MajorUnknown = "unk"
-	MajorChannels = "channels"
-	MajorGuilds = "guilds"
-	MajorWebhooks = "webhooks"
-	MajorInvites = "invites"
+	MajorUnknown      = "unk"
+	MajorChannels     = "channels"
+	MajorGuilds       = "guilds"
+	MajorWebhooks     = "webhooks"
+	MajorInvites      = "invites"
 	MajorInteractions = "interactions"
+)
+
+// Deletes of messages older than 14 days, or newer than 10 seconds, are
+// queued under these.
+const (
+	oldMessageSuffix   = "/!14dmsg"
+	freshMessageSuffix = "/!10smsg"
 )
 
 func IsSnowflake(str string) bool {
@@ -38,24 +46,43 @@ func IsNumericInput(str string) bool {
 	return true
 }
 
+// knownRoots are the first segments of Discord's routes.
+var knownRoots = sync.OnceValue(func() map[string]bool {
+	roots := map[string]bool{}
+	for _, routes := range routeIndex() {
+		for _, r := range routes {
+			roots[r.segments[0]] = true
+		}
+	}
+	return roots
+})
+
 func GetMetricsPath(route string) string {
 	route = GetOptimisticBucketPath(route, "")
-	var path = ""
+	var built strings.Builder
 	parts := strings.Split(route, "/")
 
-	if strings.HasPrefix(route, "/invite/!") {
-		return "/invite/!"
+	switch {
+	case len(parts) < 2 || !knownRoots()[parts[1]]:
+		// Anyone can send any path: one series for all those Discord lacks.
+		return "/unknown"
+	case len(parts) > 3 && parts[1] == MajorGuilds && parts[2] == "templates":
+		parts[3] = "!"
 	}
 
 	for _, part := range parts {
-		if part == "" { continue }
+		if part == "" {
+			continue
+		}
 		if IsNumericInput(part) {
-			path += "/!"
+			built.WriteString("/!")
 		} else {
-			path += "/" + part
+			built.WriteByte('/')
+			built.WriteString(part)
 		}
 	}
 
+	path := built.String()
 	if !utf8.ValidString(path) {
 		logger.Warn("Non utf-8 path detected, Prometheus only supports utf-8, invalid runes will be replaced with @ in metrics. Path: " + path)
 		path = strings.ToValidUTF8(path, "@")
@@ -67,12 +94,12 @@ func GetMetricsPath(route string) string {
 func GetOptimisticBucketPath(url string, method string) string {
 	bucket := strings.Builder{}
 	bucket.WriteByte('/')
-	cleanUrl := strings.SplitN(url, "?", 1)[0]
+	cleanUrl, _, _ := strings.Cut(url, "?")
 	if strings.HasPrefix(cleanUrl, "/api/v") {
 		cleanUrl = strings.ReplaceAll(cleanUrl, "/api/v", "")
 		l := len(cleanUrl)
 		i := strings.Index(cleanUrl, "/")
-		cleanUrl = cleanUrl[i+1:l]
+		cleanUrl = cleanUrl[i+1 : l]
 	} else {
 		// Handle unversioned endpoints
 		cleanUrl = strings.ReplaceAll(cleanUrl, "/api/", "")
@@ -89,13 +116,13 @@ func GetOptimisticBucketPath(url string, method string) string {
 	// ! stands for any replaceable id
 	switch parts[0] {
 	case MajorChannels:
-		if numParts == 2 {
-			// Return the same bucket for all reqs to /channels/id
-			// In this case, the discord bucket is the same regardless of the id
-			bucket.WriteString(MajorChannels)
-			bucket.WriteString("/!")
-			return bucket.String()
-		}
+		// Every channel keeps its own queue, /channels/{id} itself included.
+		// Upstream merged that route across all channels on the grounds that
+		// Discord returns the same bucket for every id. It does, but the
+		// bucket names the rule, not the counter: channel_id is a major
+		// parameter, so each channel counts separately. Merged, locking a
+		// hundred channels during a raid went through one queue, and one
+		// channel running out of budget put all the others to sleep.
 		bucket.WriteString(MajorChannels)
 		bucket.WriteByte('/')
 		bucket.WriteString(parts[1])
@@ -105,10 +132,9 @@ func GetOptimisticBucketPath(url string, method string) string {
 		bucket.WriteString("/!")
 		currMajor = MajorInvites
 	case MajorGuilds:
-		// guilds/:guildId/channels share the same bucket for all guilds
-		if numParts == 3 && parts[2] == "channels" {
-			return "/" + MajorGuilds + "/!/channels"
-		}
+		// guild_id is a major parameter, so /guilds/{id}/channels counts per
+		// guild like everything else under it. Upstream merged it across
+		// guilds for the same reason it merged /channels/{id}.
 		fallthrough
 	case MajorInteractions:
 		if numParts == 4 && parts[3] == "callback" {
@@ -130,15 +156,24 @@ func GetOptimisticBucketPath(url string, method string) string {
 
 	// At this point, the major + id part is already accounted for
 	// In this loop, we only need to strip all remaining snowflakes, emoji names and webhook tokens(optional)
-	for idx, part := range parts[2:] {
+	tail := parts[2:]
+	for idx, part := range tail {
 		if IsSnowflake(part) {
-			// Custom rule for messages older than 14d
-			if currMajor == MajorChannels && parts[idx - 1] == "messages" && method == "DELETE" {
+			// Deleting a message older than 14 days, or newer than 10 seconds,
+			// falls under its own bucket. Upstream compared parts[idx-1], an
+			// index into the whole path, while looping over its tail: it read
+			// the wrong segment and the rule never fired. It also wrote nothing
+			// for a message in between, which would have merged the delete
+			// into the queue of GET and POST on the channel's messages.
+			if currMajor == MajorChannels && method == "DELETE" && idx == len(tail)-1 && idx > 0 && tail[idx-1] == "messages" {
 				createdAt, _ := GetSnowflakeCreatedAt(part)
-				if createdAt.Before(time.Now().Add(-1 * 14 * 24 * time.Hour)) {
-					bucket.WriteString("/!14dmsg")
-				} else if createdAt.After(time.Now().Add(-1 * 10 * time.Second)) {
-					bucket.WriteString("/!10smsg")
+				switch {
+				case createdAt.Before(time.Now().Add(-14 * 24 * time.Hour)):
+					bucket.WriteString(oldMessageSuffix)
+				case createdAt.After(time.Now().Add(-10 * time.Second)):
+					bucket.WriteString(freshMessageSuffix)
+				default:
+					bucket.WriteString("/!")
 				}
 				continue
 			}
@@ -178,18 +213,12 @@ func GetOptimisticBucketPath(url string, method string) string {
 				} else {
 					interactionId = strings.Split(string(decodedPart), ":")[1]
 				}
-			
+
 				bucket.WriteByte('/')
 				bucket.WriteString(interactionId)
 				continue
 			}
 
-
-			// Strip webhook tokens and interaction tokens
-			if (currMajor == MajorWebhooks || currMajor == MajorInteractions) && len(part) >= 64 {
-				bucket.WriteString("/!")
-				continue
-			}
 			bucket.WriteByte('/')
 			bucket.WriteString(part)
 		}

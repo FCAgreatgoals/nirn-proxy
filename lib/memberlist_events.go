@@ -4,7 +4,7 @@ import "github.com/hashicorp/memberlist"
 
 type NirnEvents struct {
 	memberlist.EventDelegate
-	OnJoin func(node *memberlist.Node)
+	OnJoin  func(node *memberlist.Node)
 	OnLeave func(node *memberlist.Node)
 }
 

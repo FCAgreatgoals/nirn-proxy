@@ -2,14 +2,16 @@ package main
 
 import (
 	"context"
-	"github.com/germanoeich/nirn-proxy/lib"
+	"github.com/FCAgreatgoals/nirn-proxy/lib"
 	"github.com/hashicorp/memberlist"
 	_ "github.com/joho/godotenv/autoload"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,9 +48,19 @@ func initCluster(proxyPort string, manager *lib.QueueManager) *memberlist.Member
 	logger.Info("Attempting to create/join cluster")
 	var members []string
 	if memberEnv != "" {
-		members = strings.Split(memberEnv, ",")
+		for _, member := range strings.Split(memberEnv, ",") {
+			if member = strings.TrimSpace(member); member != "" {
+				members = append(members, member)
+			}
+		}
 	} else {
+		// A headless service may only name this node once it is ready.
 		ips, err := net.LookupIP(dns)
+		for tries := 1; (err != nil || len(ips) == 0) && tries < 10; tries++ {
+			logger.WithField("dns", dns).Warn("CLUSTER_DNS gives no address yet, trying again: ", err)
+			time.Sleep(3 * time.Second)
+			ips, err = net.LookupIP(dns)
+		}
 		if err != nil {
 			logger.Panic(err)
 		}
@@ -62,7 +74,11 @@ func initCluster(proxyPort string, manager *lib.QueueManager) *memberlist.Member
 		}
 	}
 
-	return lib.InitMemberList(members, port, proxyPort, manager)
+	advertiseAddr, err := lib.ResolveAdvertiseAddr(os.Getenv("CLUSTER_ADVERTISE_ADDR"))
+	if err != nil {
+		logger.WithFields(logrus.Fields{"function": "ResolveAdvertiseAddr"}).Fatal(err)
+	}
+	return lib.InitMemberList(members, port, proxyPort, advertiseAddr, manager)
 }
 
 func main() {
@@ -74,7 +90,13 @@ func main() {
 
 	globalOverrides := lib.EnvGet("BOT_RATELIMIT_OVERRIDES", "")
 
-	disableGlobalRatelimitDetection := lib.EnvGetBool("DISABLE_GLOBAL_RATELIMIT_DETECTION", false)
+	// Off unless asked for: Discord documents 50 requests per second unless
+	// support raises it, which BOT_RATELIMIT_OVERRIDES expresses exactly.
+	disableGlobalRatelimitDetection := lib.EnvGetBool("DISABLE_GLOBAL_RATELIMIT_DETECTION", true)
+
+	if err := lib.SetDiscordURL(lib.EnvGet("DISCORD_URL", "https://discord.com")); err != nil {
+		logger.WithFields(logrus.Fields{"function": "SetDiscordURL"}).Fatal(err)
+	}
 
 	lib.ConfigureDiscordHTTPClient(outboundIp, time.Duration(timeout)*time.Millisecond, disableHttp2, globalOverrides, disableGlobalRatelimitDetection)
 
@@ -86,26 +108,46 @@ func main() {
 	bufferSize = lib.EnvGetInt("BUFFER_SIZE", 50)
 	maxBearerLruSize := lib.EnvGetInt("MAX_BEARER_COUNT", 1024)
 
+	lib.SetMaxReserveHold(time.Duration(lib.EnvGetInt("MAX_RESERVE_HOLD", 21600)) * time.Second)
+
 	manager := lib.NewQueueManager(bufferSize, maxBearerLruSize)
 
-	mux := manager.CreateMux()
+	var handler http.Handler = manager.CreateMux()
+	telemetry := lib.EnvGetBool("TELEMETRY_MODE", false)
+	if telemetry {
+		sample, err := strconv.ParseFloat(lib.EnvGet("TELEMETRY_LOG_SAMPLE", "0"), 64)
+		if err != nil || sample < 0 || sample > 1 {
+			logger.Fatal("TELEMETRY_LOG_SAMPLE must be a number from 0 to 1")
+		}
+		t := lib.NewTelemetry(lib.TelemetryTransport(outboundIp), sample, prometheus.DefaultRegisterer)
+		if every := lib.EnvGetInt("TELEMETRY_SUMMARY_INTERVAL", 300); every > 0 {
+			go t.LogSummaries(time.Duration(every) * time.Second)
+		}
+		handler = t.Handler()
+		logger.Info("Telemetry mode: requests go to " + lib.DiscordURL() + " as they come, nothing is held or refused")
+	}
 
 	s := &http.Server{
-		Addr:              bindIp + ":" + port,
-		Handler:           mux,
+		Addr:              net.JoinHostPort(bindIp, port),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       10 * time.Second,
-		WriteTimeout:      1 * time.Hour,
-		MaxHeaderBytes:    1 << 20,
+		// A request held back by its reserve is answered once its bucket
+		// leaves room, up to MAX_RESERVE_HOLD later.
+		WriteTimeout:   max(time.Hour, lib.MaxReserveHold()+time.Minute),
+		MaxHeaderBytes: 1 << 20,
 	}
 
-	if os.Getenv("ENABLE_PPROF") == "true" {
-		go lib.StartProfileServer()
+	// Read again at each 401, where a mistyped value would stop the proxy.
+	lib.EnvGetBool("DISABLE_401_LOCK", false)
+
+	if lib.EnvGetBool("ENABLE_PPROF", false) {
+		go lib.StartProfileServer(net.JoinHostPort(bindIp, "7654"))
 	}
 
-	if os.Getenv("ENABLE_METRICS") != "false" {
+	if lib.EnvGetBool("ENABLE_METRICS", true) {
 		port := lib.EnvGet("METRICS_PORT", "9000")
-		go lib.StartMetrics(bindIp + ":" + port)
+		go lib.StartMetrics(net.JoinHostPort(bindIp, port))
 	}
 
 	done := make(chan os.Signal, 1)
@@ -117,11 +159,15 @@ func main() {
 		}
 	}()
 
-	logger.Info("Started proxy on " + bindIp + ":" + port)
+	logger.Info("Started proxy on " + s.Addr)
 
 	// Wait for the http server to ready before joining the cluster
 	<-time.After(1 * time.Second)
-	initCluster(port, manager)
+	if !telemetry {
+		initCluster(port, manager)
+	} else if os.Getenv("CLUSTER_MEMBERS") != "" || os.Getenv("CLUSTER_DNS") != "" {
+		logger.Warn("Telemetry mode runs on a single node, ignoring the cluster settings")
+	}
 
 	<-done
 	logger.Info("Server received shutdown signal")
