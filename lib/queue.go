@@ -30,6 +30,9 @@ type QueueItem struct {
 	// the bucket's goroutine when its client gives up.
 	counted bool
 	unwatch func() bool
+	// movedTo is the queue that counts this request as pending besides the one
+	// it came to, which handed it over.
+	movedTo *QueueChannel
 }
 
 type QueueChannel struct {
@@ -224,7 +227,13 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 	maxWait, _ := parseMaxWait(req.Header)
 	ch.pending.Add(1)
 	defer ch.pending.Add(-1)
-	safeSend(ch, &QueueItem{Req: req, Res: res, doneChan: doneChan, errChan: errChan, reserve: reserve, queued: time.Now(), maxWait: maxWait})
+	item := &QueueItem{Req: req, Res: res, doneChan: doneChan, errChan: errChan, reserve: reserve, queued: time.Now(), maxWait: maxWait}
+	defer func() {
+		if item.movedTo != nil {
+			item.movedTo.pending.Add(-1)
+		}
+	}()
+	safeSend(ch, item)
 
 	select {
 	case <-doneChan:
@@ -232,6 +241,27 @@ func (q *RequestQueue) Queue(req *http.Request, res *http.ResponseWriter, path s
 	case err := <-errChan:
 		return err
 	}
+}
+
+// handOver passes a request on to the queue of its route's bucket when that was
+// learned after the request came to this one, and says whether it did. Served
+// here, it would go into the bucket beside the requests of that queue.
+//
+// Only a queue not named after a bucket hands over, so a request moves once
+// at most, even where Discord answers one route with two buckets in turn.
+func (q *RequestQueue) handOver(item *QueueItem, path string) bool {
+	if strings.HasPrefix(path, bucketQueuePrefix) {
+		return false
+	}
+	name := bucketQueuePath(item.Req, path)
+	if name == path {
+		return false
+	}
+	to := q.getQueueChannel(name)
+	to.pending.Add(1)
+	item.movedTo = to
+	safeSend(to, item)
+	return true
 }
 
 func (q *RequestQueue) getQueueChannel(path string) *QueueChannel {
@@ -431,6 +461,9 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 		item, ok := ch.next(state, q.spendHeld)
 		if !ok {
 			return
+		}
+		if q.handOver(item, path) {
+			continue
 		}
 		ctx := context.WithValue(item.Req.Context(), "identifier", q.identifier)
 		if ret404 {

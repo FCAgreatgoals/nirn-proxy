@@ -53,8 +53,10 @@ func bucketQueuePath(req *http.Request, path string) string {
 	return bucketQueueName(name, major)
 }
 
+const bucketQueuePrefix = "/!bucket/"
+
 func bucketQueueName(name, major string) string {
-	return "/!bucket/" + name + "/" + major
+	return bucketQueuePrefix + name + "/" + major
 }
 
 // familyQueuePath is bucketQueuePath with nothing learned: what the index
