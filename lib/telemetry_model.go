@@ -217,6 +217,7 @@ func (m *model) arrive(o *observed) {
 // place works out when a request leaves, after the ones already placed.
 func (m *model) place(o *observed) {
 	q := o.queue
+	remaining, full := q.remaining, q.full
 	o.send, o.reason = o.floor, o.floorReason
 	later := func(at time.Time, reason string) {
 		if at.After(o.send) {
@@ -249,6 +250,11 @@ func (m *model) place(o *observed) {
 	if !o.bot.exempt && !IsInteractionEndpoint(o.req.URL.Path) {
 		o.bot.book(o.send)
 		o.booked = true
+	}
+	if o.reserve != noReserve && o.waited() >= holdFrom {
+		// Ordinary requests go before it: it takes nothing from them yet.
+		q.remaining, q.full = remaining, full
+		return
 	}
 	q.remaining--
 	if answered := o.send.Add(m.latency); o.reserve == noReserve || answered.After(q.free) {
@@ -346,7 +352,7 @@ func (m *model) answered(o *observed) {
 	if took := a.at.Sub(o.at) - a.report.wait; timed && took > 0 && took < 5*time.Second {
 		m.latency += (took - m.latency) / 16
 	}
-	if a.status == 401 && !o.bot.exempt && !isInteraction(o.req.URL.Path) {
+	if a.status == 401 && !o.bot.exempt && !carriesToken(o.req.URL.Path) && EnvGet("DISABLE_401_LOCK", "false") != "true" {
 		o.bot.tokenInvalid = a.at.Add(tokenLockFor)
 	}
 	if err == nil && a.status == 429 {
@@ -355,7 +361,7 @@ func (m *model) answered(o *observed) {
 				o.bot.locked = until
 			}
 		} else if a.report.known {
-			wait, sublimit := closesFor(a.resp, q.key.path, scope, remaining, reset)
+			wait, sublimit := closesFor(a.resp, scope, remaining, reset)
 			reason := reasonRoute
 			switch {
 			case scope == "shared":

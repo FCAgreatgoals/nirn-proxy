@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/memberlist"
 	"github.com/sirupsen/logrus"
 	"math"
+	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -50,6 +51,10 @@ type QueueManager struct {
 	localNodeIP              string
 	localNodeProxyListenAddr string
 	aside                    asidePeers
+	// relays ends the relays still waiting on another node once the proxy has
+	// been shutting down for long enough to let those sent finish.
+	relays    context.Context
+	endRelays context.CancelFunc
 }
 
 func onEvictLruItem(key interface{}, value interface{}) {
@@ -63,7 +68,10 @@ func NewQueueManager(bufferSize int, maxBearerLruSize int) *QueueManager {
 		panic(err)
 	}
 
+	relays, endRelays := context.WithCancel(context.Background())
 	q := &QueueManager{
+		relays:                   relays,
+		endRelays:                endRelays,
 		queues:                   make(map[string]*RequestQueue),
 		bearerQueues:             bearerMap,
 		bufferSize:               bufferSize,
@@ -75,11 +83,18 @@ func NewQueueManager(bufferSize int, maxBearerLruSize int) *QueueManager {
 	return q
 }
 
+func (m *QueueManager) drain() {
+	m.drainOnce.Do(func() {
+		close(m.draining)
+		time.AfterFunc(contextTimeout, m.endRelays)
+	})
+}
+
 // Shutdown answers a 429 to the requests that would wait, for their clients to
 // send them again elsewhere or later, and leaves the cluster. Those already on
 // their way to Discord are left to finish.
 func (m *QueueManager) Shutdown() {
-	m.drainOnce.Do(func() { close(m.draining) })
+	m.drain()
 	if m.cluster != nil {
 		m.cluster.Leave(30 * time.Second)
 	}
@@ -129,7 +144,7 @@ func (m *QueueManager) SetCluster(cluster *memberlist.Memberlist, proxyPort stri
 	m.cluster = cluster
 	m.localNodeName = cluster.LocalNode().Name
 	m.localNodeIP = cluster.LocalNode().Addr.String()
-	m.localNodeProxyListenAddr = m.localNodeIP + ":" + proxyPort
+	m.localNodeProxyListenAddr = net.JoinHostPort(m.localNodeIP, proxyPort)
 	m.reindexMembers()
 }
 
@@ -165,14 +180,15 @@ func (m *QueueManager) calculateRoute(pathHash uint64) string {
 	return addr
 }
 
-func (m *QueueManager) routeRequest(addr string, req *http.Request) (*http.Response, error) {
+func (m *QueueManager) routeRequest(ctx context.Context, addr string, req *http.Request) (*http.Response, error) {
 	// The encoded path, for the same reason as in ProcessRequest: the node
 	// that owns the bucket must receive the path the client sent.
-	nodeReq, err := http.NewRequestWithContext(req.Context(), req.Method, "http://"+addr+req.URL.EscapedPath()+"?"+req.URL.RawQuery, req.Body)
+	nodeReq, err := http.NewRequestWithContext(ctx, req.Method, "http://"+addr+withQuery(req.URL.EscapedPath(), req.URL.RawQuery), req.Body)
 	if err != nil {
 		return nil, err
 	}
 	nodeReq.Header = req.Header.Clone()
+	dropHopByHop(nodeReq.Header)
 	if req.ContentLength > 0 {
 		nodeReq.ContentLength = req.ContentLength
 	}
@@ -460,6 +476,7 @@ func (m *QueueManager) fulfillRequest(resp *http.ResponseWriter, req *http.Reque
 		(*resp).Write([]byte(`{"message": "` + err.Error() + `", "code": 0}`))
 		return
 	}
+	bufferBody(req)
 	routeTo := m.calculateRoute(pathHash)
 
 	routeToHeader := req.Header.Get("Nirn-Routed-To")
@@ -516,8 +533,13 @@ func (m *QueueManager) relay(resp *http.ResponseWriter, req *http.Request, pathH
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = body
 	}
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	if m.relays != nil {
+		defer context.AfterFunc(m.relays, cancel)()
+	}
 	for routeTo != "" {
-		res, err := m.routeRequest(routeTo, req)
+		res, err := m.routeRequest(ctx, routeTo, req)
 		if err == nil {
 			err = CopyResponseToResponseWriter(res, resp)
 			if err != nil {
@@ -594,12 +616,24 @@ func (m *QueueManager) HandleGlobal(w http.ResponseWriter, r *http.Request) {
 	logger.Trace("Returned OK for global request")
 }
 
-func (m *QueueManager) CreateMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", m.DiscordRequestHandler)
-	mux.HandleFunc("/nirn/global", m.HandleGlobal)
-	mux.HandleFunc("/nirn/healthz", func(writer http.ResponseWriter, request *http.Request) {
-		writer.WriteHeader(200)
+// CreateMux serves the proxy's own routes and passes on all others. Not a
+// ServeMux: it answers a path that starts with a double slash, as a base URL
+// ending in one makes, with a redirect that turns a POST into a GET.
+func (m *QueueManager) CreateMux() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "//") {
+			r.URL.Path = "/" + strings.TrimLeft(r.URL.Path, "/")
+			if r.URL.RawPath != "" {
+				r.URL.RawPath = "/" + strings.TrimLeft(r.URL.RawPath, "/")
+			}
+		}
+		switch r.URL.Path {
+		case "/nirn/global":
+			m.HandleGlobal(w, r)
+		case "/nirn/healthz":
+			w.WriteHeader(200)
+		default:
+			m.DiscordRequestHandler(w, r)
+		}
 	})
-	return mux
 }

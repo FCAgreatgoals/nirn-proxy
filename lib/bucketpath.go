@@ -3,6 +3,7 @@ package lib
 import (
 	"encoding/base64"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -45,13 +46,28 @@ func IsNumericInput(str string) bool {
 	return true
 }
 
+// knownRoots are the first segments of Discord's routes.
+var knownRoots = sync.OnceValue(func() map[string]bool {
+	roots := map[string]bool{}
+	for _, routes := range routeIndex() {
+		for _, r := range routes {
+			roots[r.segments[0]] = true
+		}
+	}
+	return roots
+})
+
 func GetMetricsPath(route string) string {
 	route = GetOptimisticBucketPath(route, "")
 	var built strings.Builder
 	parts := strings.Split(route, "/")
 
-	if strings.HasPrefix(route, "/invite/!") {
-		return "/invite/!"
+	switch {
+	case len(parts) < 2 || !knownRoots()[parts[1]]:
+		// Anyone can send any path: one series for all those Discord lacks.
+		return "/unknown"
+	case len(parts) > 3 && parts[1] == MajorGuilds && parts[2] == "templates":
+		parts[3] = "!"
 	}
 
 	for _, part := range parts {
@@ -203,11 +219,6 @@ func GetOptimisticBucketPath(url string, method string) string {
 				continue
 			}
 
-			// Strip webhook tokens and interaction tokens
-			if (currMajor == MajorWebhooks || currMajor == MajorInteractions) && len(part) >= 64 {
-				bucket.WriteString("/!")
-				continue
-			}
 			bucket.WriteByte('/')
 			bucket.WriteString(part)
 		}

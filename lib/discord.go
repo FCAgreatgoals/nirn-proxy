@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/sirupsen/logrus"
 	"io"
-	"io/ioutil"
 	"math"
 	"net"
 	"net/http"
@@ -77,91 +76,72 @@ const discordDialTimeout = 30 * time.Second
 // longer to connect is unreachable, and every request relayed to it waits.
 const peerDialTimeout = 2 * time.Second
 
-func createTransport(ip string, disableHttp2 bool, dialTimeout time.Duration) http.RoundTripper {
-	var transport http.Transport
-	if ip == "" {
-		// http.DefaultTransport options
-		transport = http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   dialTimeout,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          1000,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
-	} else {
-		addr, err := net.ResolveTCPAddr("tcp", ip+":0")
-
-		if err != nil {
-			panic(err)
-		}
-
-		dialer := &net.Dialer{
-			LocalAddr: addr,
-			Timeout:   dialTimeout,
-			KeepAlive: 30 * time.Second,
-		}
-
-		dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.Dial(network, addr)
-			return conn, err
-		}
-
-		transport = http.Transport{
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          1000,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 2 * time.Second,
-			DialContext:           dialContext,
-			ResponseHeaderTimeout: 0,
-		}
+func createTransport(ip string, disableHttp2 bool, dialTimeout time.Duration) *http.Transport {
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		DialContext:       dialer.DialContext,
+		ForceAttemptHTTP2: !disableHttp2,
+		MaxIdleConns:      1000,
+		// Everything goes to one host. Go keeps two connections to each by
+		// default, and a burst opened a new one for nearly every request.
+		MaxIdleConnsPerHost:   1000,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
 	}
-
+	if ip == "" {
+		transport.Proxy = http.ProxyFromEnvironment
+	} else {
+		local := net.ParseIP(ip)
+		if local == nil {
+			panic("OUTBOUND_IP is not an IP address: " + ip)
+		}
+		dialer.LocalAddr = &net.TCPAddr{IP: local}
+	}
 	if disableHttp2 {
 		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-		transport.ForceAttemptHTTP2 = false
 	}
-
-	return &transport
+	return transport
 }
+
+// maxGlobalLimit bounds BOT_RATELIMIT_OVERRIDES: the window remembers when
+// each request of the last second left.
+const maxGlobalLimit = 100_000
 
 func parseGlobalOverrides(overrides string) {
 	// Format: "<bot_id>:<bot_global_limit>,<bot_id>:<bot_global_limit>
-
-	if overrides == "" {
-		return
-	}
-
-	overrideList := strings.Split(overrides, ",")
-	for _, override := range overrideList {
-		opts := strings.Split(override, ":")
-		if len(opts) != 2 {
-			panic("Invalid bot global ratelimit overrides")
+	for _, override := range strings.Split(overrides, ",") {
+		override = strings.TrimSpace(override)
+		if override == "" {
+			continue
 		}
-
-		limit, err := strconv.ParseInt(opts[1], 10, 32)
-
-		if err != nil {
-			panic("Failed to parse global ratelimit overrides")
+		id, raw, _ := strings.Cut(override, ":")
+		id = strings.TrimSpace(id)
+		limit, err := strconv.Atoi(strings.TrimSpace(raw))
+		if !IsSnowflake(id) || err != nil || limit < 1 || limit > maxGlobalLimit {
+			panic(fmt.Sprintf("BOT_RATELIMIT_OVERRIDES: %q is not <bot id>:<requests per second>, from 1 to %d", override, maxGlobalLimit))
 		}
-
-		globalOverrideMap[opts[0]] = uint(limit)
+		globalOverrideMap[id] = uint(limit)
 	}
 }
 
+// keepRedirect hands a redirect to the client: followed here, it would turn a
+// POST into a GET and hide the answer.
+func keepRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func ConfigureDiscordHTTPClient(ip string, timeout time.Duration, disableHttp2 bool, globalOverrides string, disableRestDetection bool) {
 	client = &http.Client{
-		Transport: createTransport(ip, disableHttp2, discordDialTimeout),
-		Timeout:   90 * time.Second,
+		Transport:     createTransport(ip, disableHttp2, discordDialTimeout),
+		Timeout:       max(90*time.Second, timeout),
+		CheckRedirect: keepRedirect,
 	}
 	// A request relayed to its bucket's node may be held there by its
 	// reserve for hours: the client's own request bounds it, not a timeout.
-	peerClient = &http.Client{Transport: createTransport(ip, disableHttp2, peerDialTimeout)}
+	// Neither OUTBOUND_IP nor HTTP_PROXY is meant for the peers, which share a
+	// private network.
+	peers := createTransport("", disableHttp2, peerDialTimeout)
+	peers.Proxy = nil
+	peerClient = &http.Client{Transport: peers, CheckRedirect: keepRedirect}
 
 	contextTimeout = timeout
 
@@ -200,23 +180,21 @@ func GetBotGlobalLimit(token string, user *BotUserResponse) (uint, error) {
 		return 0, err
 	}
 
-	switch {
-	case bot.StatusCode == 401:
+	defer bot.Body.Close()
+
+	if bot.StatusCode == 401 {
 		// In case a 401 is encountered, we return math.MaxUint32 to allow requests through to fail fast
 		return math.MaxUint32, errInvalidToken
-	case bot.StatusCode == 429:
-		return 0, errors.New("429 on gateway/bot")
-	case bot.StatusCode == 500:
-		return 0, errors.New("500 on gateway/bot")
 	}
 
-	body, _ := ioutil.ReadAll(bot.Body)
-
 	var s BotGatewayResponse
-
-	err = json.Unmarshal(body, &s)
-	if err != nil {
-		return 0, err
+	if bot.StatusCode == 200 {
+		err = json.NewDecoder(bot.Body).Decode(&s)
+	}
+	if bot.StatusCode != 200 || err != nil {
+		// The bot is not at fault: it gets the documented limit.
+		logger.WithFields(logrus.Fields{"status": bot.StatusCode, "error": err}).Warn("Could not detect the global limit, using 50")
+		return 50, nil
 	}
 
 	concurrency := s.SessionStartLimit["max_concurrency"]
@@ -271,7 +249,7 @@ func GetBotUser(token string) (*BotUserResponse, error) {
 // client announced it: left out, the body would go chunked, which costs
 // nothing to spare whatever sits between here and Discord.
 func doDiscordReq(ctx context.Context, path string, method string, body io.ReadCloser, length int64, header http.Header, query string) (*http.Response, error) {
-	discordReq, err := http.NewRequestWithContext(ctx, method, discordURL+path+"?"+query, body)
+	discordReq, err := http.NewRequestWithContext(ctx, method, discordURL+withQuery(path, query), body)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +299,7 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 	header.Del(reserveKey)
 	header.Del(maxWaitKey)
 	readableEncoding(header)
+	dropHopByHop(header)
 	discordResp, err := doDiscordReq(ctx, req.URL.EscapedPath(), req.Method, req.Body, req.ContentLength, header, req.URL.RawQuery)
 
 	if err != nil {
@@ -343,10 +322,10 @@ func ProcessRequest(ctx context.Context, item *QueueItem) (*http.Response, error
 		}).Debug("Discord request")
 	}
 
-	err = CopyResponseToResponseWriter(discordResp, item.Res)
-
-	if err != nil {
-		return nil, err
+	// Its headers count even if its body is cut off or its client gone:
+	// the limits Discord announced hold all the same.
+	if err := CopyResponseToResponseWriter(discordResp, item.Res); err != nil {
+		logger.WithFields(logrus.Fields{"function": "CopyResponseToResponseWriter", "path": redactPath(req.URL.Path)}).Warn(redactURLError(err, req.URL.Path))
 	}
 
 	return discordResp, nil

@@ -1,12 +1,9 @@
-# Archival notice
-Thanks for all the support. This project was born out of a need within Dyno, and I'm glad it ended up being useful to many other bot creators as well.
-
-Unfortunately, I no longer have the time or capacity to maintain it. I’ve since stepped away from Discord bot development and I’m no longer active enough in the ecosystem to keep up with ongoing changes. Because of that, I’ve decided to archive this project.
-
 # Nirn-proxy
+
+> Maintained fork of [germanoeich/nirn-proxy](https://github.com/germanoeich/nirn-proxy), archived in March 2026. [FIXES.md](FIXES.md) lists what changed.
+
 Nirn-proxy is a highly available, transparent & dynamic HTTP proxy that 
 handles Discord ratelimits for you and exports meaningful prometheus metrics.
-This project is at the heart of [Dyno](https://dyno.gg), handling several hundreds of requests per sec across hundreds of bots all while keeping 429s at ~100 per hour.
 
 It is designed to be minimally invasive and exploits common library patterns to make the adoption as simple as a URL change.
 
@@ -20,10 +17,19 @@ It is designed to be minimally invasive and exploits common library patterns to 
 - Works with Bearer tokens
 - Supports an unlimited number of clients (Bots and Bearer)
 - Prometheus metrics exported out of the box
-- No hardcoded routes, therefore no need of updates for new routes introduced by Discord
+- Routes it does not know still work, therefore no need of updates for new routes introduced by Discord
 
 ### Usage
-Binaries can be found [here](https://github.com/germanoeich/nirn-proxy/releases). Docker images can be found [here](https://github.com/germanoeich/nirn-proxy/pkgs/container/nirn-proxy)
+```sh
+docker run -d --name nirn-proxy --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:9000:9000 \
+  ghcr.io/fcagreatgoals/nirn-proxy:1
+curl -H "Authorization: Bot YOUR_TOKEN" http://localhost:8080/api/v10/users/@me
+```
+
+Requests come to port 8080, Prometheus metrics are at `:9000/metrics`. Pass the options below with `-e NAME=value`. The proxy has no authentication: publish its ports on a private address only.
+
+Images are [here](https://github.com/FCAgreatgoals/nirn-proxy/pkgs/container/nirn-proxy), for amd64 and arm64, and binaries [here](https://github.com/FCAgreatgoals/nirn-proxy/releases).
 
 The proxy sits between the client and discord. Instead of pointing to discord.com, you point to whatever IP and port the proxy is running on, so discord.com/api/v9/gateway becomes 10.0.0.1:8080/api/v9/gateway. This can be achieved in many ways, some suggestions are host remapping on the OS level, DNS overrides or changes to the library code. Please note that the proxy currently does not support SSL.
 
@@ -54,25 +60,25 @@ Configuration options are
 | TELEMETRY_LOG_SAMPLE | number, 0 to 1                         | 0       |
 | TELEMETRY_SUMMARY_INTERVAL | number (seconds)                 | 300     |
 
-Information on each config var can be found [here](https://github.com/germanoeich/nirn-proxy/blob/main/CONFIG.md)
+Each variable is described in [CONFIG.md](CONFIG.md).
 
 .env files are loaded if present
 
 ### Behaviour
 
-The proxy listens on all routes and relays them to Discord, while keeping track of ratelimit buckets and making requests wait if there are no tokens to spare. The proxy fires requests sequentially for each bucket and ordering is preserved. The proxy does not modify the requests in any way so any library compatible with Discords API can be pointed at the proxy and it will not break the library, even with the libraries own ratelimiting intact.
+The proxy listens on all routes and relays them to Discord, while keeping track of ratelimit buckets and making requests wait if there are no tokens to spare. The proxy fires requests sequentially for each bucket and ordering is preserved. Requests reach Discord as they came, except that the `X-RateLimit-Reserve` headers and those of the connection itself are removed, and `Accept-Encoding` is limited to gzip, which the proxy has to read. Any library compatible with Discord's API can be pointed at it, even with the library's own ratelimiting intact.
 
-When using the proxy, it is safe to remove the ratelimiting logic from clients and fire requests instantly, however, the proxy does not handle retries. If for some reason (i.e shared ratelimits, internal discord ratelimits, etc) the proxy encounters a 429, it will return that to the client. It is safe to immediately retry requests that return 429 or even setup retry logic elsewhere (like in a load balancer or service mesh).
+When using the proxy, it is safe to remove the ratelimiting logic from clients and fire requests instantly, however, the proxy does not handle retries. If for some reason (i.e shared ratelimits, internal discord ratelimits, etc) the proxy encounters a 429, it will return that to the client. It is safe to immediately retry requests that return 429, except those refused for their reserve, which say when to come back, or even setup retry logic elsewhere (like in a load balancer or service mesh).
 
 The proxy also guards against known scenarios that might cause a cloudflare ban, like too many webhook 404s or too many 401s.
 
 ### Background work: `X-RateLimit-Reserve`
 
-A request carrying `X-RateLimit-Reserve: N`, N from 1 to 100, leaves N percent of the capacity to the bot's other traffic: it goes out only while more than that share remains, both on the bot's global limit and on its route's bucket, and waits otherwise. Mark mass bans or role syncs with it, and the bot's own commands keep flowing during them. Requests without the header behave as before; the header can hold a request back, never move it ahead, and it never reaches Discord. A value outside 0 to 100 is refused with a 400.
+A request carrying `X-RateLimit-Reserve: N`, N from 1 to 100, leaves N percent of the capacity to the bot's other traffic: it goes out only while more than that share remains, both on the bot's global limit and on its route's bucket, and waits otherwise. A whole bucket always lets one through. Mark mass bans or role syncs with it, and the bot's own commands keep flowing during them. Requests without the header behave as before; the header can hold a request back, never move it ahead, and it never reaches Discord. A value outside 0 to 100 is refused with a 400.
 
 Requests held on one bucket go lowest reserve first, the oldest first for equal ones: a request that leaves less to others is the more urgent. Requests without the header always go before held ones.
 
-A held request keeps its connection open until it goes, or until its client gives up. `X-RateLimit-Reserve-Max-Wait: S` caps the hold at S seconds (decimals allowed), and `MAX_RESERVE_HOLD` caps every hold, on the bucket and on the global limit alike. As soon as a request is known to be held past that cap, the proxy answers at once with a 429 marked `generated-by-proxy`, whose `Retry-After` and `retry_after` say when to come back. A request held by the global limit is told to come back a second later. Neither header reaches Discord, and a malformed value is refused with a 400.
+A held request keeps its connection open until it goes, or until its client gives up. `X-RateLimit-Reserve-Max-Wait: S` caps the hold at S seconds (decimals allowed), and `MAX_RESERVE_HOLD` caps every hold, on the bucket and on the global limit alike. As soon as a request is known to be held past that cap, the proxy answers at once with a 429 marked `generated-by-proxy`, whose `Retry-After` and `retry_after` say when to come back. A request held by the global limit is told to come back at least a second later. Neither header reaches Discord, and a malformed value is refused with a 400.
 
 ### Trying it beside the proxy you have
 
@@ -82,13 +88,15 @@ With `TELEMETRY_MODE=true` and `DISCORD_URL` set to the proxy you use today, nir
 
 The proxy may return a 408 Request Timeout if Discord takes more than $REQUEST_TIMEOUT milliseconds to respond. This allows you to identify and react to routes that have issues.
 
-Requests may also return a 408 status code in the event that they were aborted because of ratelimits, as documented above.
+When the proxy cannot reach Discord, it answers 500. Its own 429s, for a request it will not hold any longer, carry the header `generated-by-proxy: true`.
 
 ### Limitations
 
 The ratelimiting only works with `X-RateLimit-Precision` set to `seconds`. If you are using Discord API v8+, that is the only possible behaviour. For users on v6 or v7, please refer to your library docs for information on which precision it uses and how to change it to seconds.
 
-The proxy tries its best to detect your REST global limits, but Discord does not expose this information. Be sure to set `BOT_RATELIMIT_OVERRIDES` for any clients with elevated limits.
+Discord does not expose a bot's global limit. The proxy uses 50 requests per second, the documented one: set `BOT_RATELIMIT_OVERRIDES` for any bot whose limit Discord raised. The limit is counted per bot, over the whole cluster.
+
+**Coming from another nirn-proxy:** upstream guessed that limit from the bot's size, 500 per second or more for a large bot. This one does not: such a bot gets 50 until you set `BOT_RATELIMIT_OVERRIDES=<user id>:<limit>`.
 
 ### Checking the proxy against Discord
 
@@ -107,7 +115,7 @@ The proxy can be run in a cluster by setting either `CLUSTER_MEMBERS` or `CLUSTE
 
 It's recommended that all nodes are reachable through LAN. Please reach out if a WAN cluster is desired for your use case.
 
-If a node fails, there is a brief period where it will be unhealthy but requests will still be routed to it. When these requests fail, the proxy will mock a 429 to send back to the user. The 429 will signal the client to wait 1s and will have a custom header `generated-by-proxy`. This is done in order to allow seamless retries when a member fails. If you want to backoff, use the custom header to override your lib retry logic.
+If a node cannot be connected to, the others set it aside for ten seconds, longer if it keeps failing, and send its requests to the next node. A request already on its way to a node that fails gets a 429 with a one second wait and the header `generated-by-proxy: true`, so that clients retry it.
 
 The cluster uses [SWIM](https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/SWIM.pdf), which is an [AP protocol](https://en.wikipedia.org/wiki/CAP_theorem) and is powered by hashicorps excellent [memberlist](https://github.com/hashicorp/memberlist) implementation.
 
@@ -131,7 +139,7 @@ As projects grow, it's desirable to break them into multiple pieces, each respon
 
 ### Resource usage
 
-This will vary depending on your usage, how many unique routes you see, etc. For reference, for Dynos use case, doing 150req/s, the usage is ~0.3 CPU and ~550MB of RAM. The proxy can comfortably run on a cheap VPS or an ARM based system.
+This depends on your traffic and on how many routes and channels you use. The proxy runs comfortably on a cheap VPS or an ARM based system.
 
 ### Metrics / Health
 
@@ -143,6 +151,8 @@ This will vary depending on your usage, how many unique routes you see, etc. For
 |nirn_proxy_requests_routed_sent     | none                                   | Counter for requests routed to other nodes                 |
 |nirn_proxy_requests_routed_received | none                                   | Counter for requests received from other nodes             |
 |nirn_proxy_requests_routed_error    | none                                   | Counter for requests routed that failed                    |
+|nirn_proxy_reserve_held             | lane                                   | Counter for requests held by their `X-RateLimit-Reserve`, on the global limit (`global`) or on their bucket (`bucket`) |
+|nirn_proxy_reserve_refused          | none                                   | Counter for requests answered with a 429 because their reserve would hold them past their max wait |
 |nirn_proxy_invalid_requests         | status                                 | Counter for responses Discord counts as invalid (401, 403, and 429 not scoped shared) |
 |nirn_proxy_invalid_requests_window  | none                                   | Gauge for invalid requests over the last ten minutes, against Discord's limit of 10,000 per IP |
 
@@ -152,7 +162,7 @@ The proxy has an internal endpoint located at `/nirn/healthz` for liveliness and
 
 On shutdown, requests that would wait get a 429 marked `generated-by-proxy` at once, and those already sent have twenty seconds to finish.
 
-The port has no authentication: whoever reaches it sends requests to Discord from its IP, and in a cluster can spend a bot's global limit through `/nirn/global`. Keep it on a private network.
+The port has no authentication: whoever reaches it sends requests to Discord from its IP, and in a cluster can spend a bot's global limit through `/nirn/global`. Keep it on a private network, and `CLUSTER_PORT` with it: a node that joins the cluster is sent requests, tokens included.
 
 ### Profiling
 

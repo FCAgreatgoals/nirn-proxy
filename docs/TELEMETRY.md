@@ -17,11 +17,11 @@ that with what happened.
 | Variable | Value | Default |
 |---|---|---|
 | `TELEMETRY_MODE` | `true` to turn it on | `false` |
-| `DISCORD_URL` | the current proxy, scheme and host only | |
+| `DISCORD_URL` | the current proxy, scheme and host only. Set it: left out, requests go straight to Discord and nothing holds them | `https://discord.com` |
 | `TELEMETRY_LOG_SAMPLE` | share of the disagreements to log, 0 to 1 | `0` |
 | `TELEMETRY_SUMMARY_INTERVAL` | seconds between two summaries in the log, 0 for none | `300` |
 
-`BOT_RATELIMIT_OVERRIDES` applies as usual. The cluster variables do not: each
+`BOT_RATELIMIT_OVERRIDES` applies as usual. The detection of the global limit does not: give raised limits there. The cluster variables do not: each
 instance predicts from the requests it sees, so run a single one. All of a
 bot's requests must take the same path, or each proxy counts its limits on a
 part of them only.
@@ -85,7 +85,7 @@ bot -> nirn-proxy (telemetry) -> other nirn-proxy, unmodified -> Discord
 docker network create nirn
 docker run -d --name current --network nirn <image of the other nirn-proxy>
 docker run -d --name telemetry --network nirn -p 127.0.0.1:8080:8080 \
-  -e TELEMETRY_MODE=true -e DISCORD_URL=http://current:8080 <image of this one>
+  -e TELEMETRY_MODE=true -e DISCORD_URL=http://current:8080 ghcr.io/fcagreatgoals/nirn-proxy:1
 ```
 
 Tried in front of germanoeich/nirn-proxy (97b3251), DraftBot/nirn-proxy

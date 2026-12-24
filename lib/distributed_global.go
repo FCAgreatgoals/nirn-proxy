@@ -152,7 +152,7 @@ func (c *ClusterGlobalRateLimiter) FireGlobalLock(addr string, botHash uint64, b
 	req.Header.Set("bot-hash", strconv.FormatUint(botHash, 10))
 	req.Header.Set("bot-limit", strconv.FormatUint(uint64(botLimit), 10))
 	req.Header.Set(globalLockHeader, strconv.FormatInt(wait.Milliseconds()+1, 10))
-	resp, err := client.Do(req)
+	resp, err := peerClient.Do(req)
 	if err != nil {
 		return err
 	}

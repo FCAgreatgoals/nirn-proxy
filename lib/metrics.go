@@ -52,9 +52,12 @@ var (
 
 func StartMetrics(addr string) {
 	prometheus.MustRegister(RequestHistogram)
-	http.Handle("/metrics", promhttp.Handler())
+	// A mux of its own: importing net/http/pprof registers the profiles on the
+	// default one, which this port would then serve whatever ENABLE_PPROF says.
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
 	logger.Info("Starting metrics server on " + addr)
-	err := http.ListenAndServe(addr, nil)
+	err := http.ListenAndServe(addr, mux)
 	if err != nil {
 		logger.Error(err)
 		return

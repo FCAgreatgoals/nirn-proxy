@@ -3,8 +3,6 @@ package lib
 import (
 	"context"
 	"errors"
-	"github.com/Clever/leakybucket"
-	"github.com/Clever/leakybucket/memory"
 	"github.com/sirupsen/logrus"
 	"net/http"
 	"strconv"
@@ -66,9 +64,8 @@ type RequestQueue struct {
 	sync.RWMutex
 	globalLockedUntil *int64
 	// bucket path hash as key
-	queues       map[uint64]*QueueChannel
-	processor    func(ctx context.Context, item *QueueItem) (*http.Response, error)
-	globalBucket leakybucket.Bucket
+	queues    map[uint64]*QueueChannel
+	processor func(ctx context.Context, item *QueueItem) (*http.Response, error)
 	// bufferSize Defines the size of the request channel buffer for each bucket
 	bufferSize int
 	user       *BotUserResponse
@@ -113,8 +110,6 @@ func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http
 	if err != nil {
 		return nil, err
 	}
-	memStorage := memory.New()
-	globalBucket, _ := memStorage.Create("global", limit, 1*time.Second)
 
 	identifier := "NoAuth"
 	if user != nil {
@@ -129,7 +124,6 @@ func NewRequestQueue(processor func(ctx context.Context, item *QueueItem) (*http
 	ret := &RequestQueue{
 		queues:            make(map[uint64]*QueueChannel),
 		processor:         processor,
-		globalBucket:      globalBucket,
 		globalLockedUntil: globalLocked,
 		bufferSize:        bufferSize,
 		user:              user,
@@ -559,7 +553,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 			ret404 = true
 		}
 
-		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && q.queueType != NoAuth {
+		if resp.StatusCode == 401 && !carriesToken(item.Req.URL.Path) && q.queueType != NoAuth {
 			// Lock this queue for a while
 			logger.WithFields(logrus.Fields{
 				"bucket":     redactPath(path),
@@ -574,7 +568,7 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 			}
 		}
 
-		wait, sublimit := closesFor(resp, path, scope, remaining, resetAfter)
+		wait, sublimit := closesFor(resp, scope, remaining, resetAfter)
 		if sublimit {
 			// Only this queue waits: renames have one of their own, so the
 			// channel's other edits keep flowing.
@@ -599,12 +593,8 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64,
 
 // closesFor is how long an answer shuts the queue it came to, and whether for
 // a limit its bucket does not announce.
-func closesFor(resp *http.Response, path, scope string, remaining int64, resetAfter time.Duration) (time.Duration, bool) {
+func closesFor(resp *http.Response, scope string, remaining int64, resetAfter time.Duration) (time.Duration, bool) {
 	refused := resp.StatusCode == 429
-	// Prevent reaction bucket from being stuck
-	if refused && scope == "shared" && (path == "/channels/!/messages/!/reactions/!modify" || path == "/channels/!/messages/!/reactions/!/!") {
-		return 0, false
-	}
 	if remaining != 0 && !refused {
 		return 0, false
 	}

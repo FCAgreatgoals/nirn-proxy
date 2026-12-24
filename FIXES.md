@@ -56,10 +56,18 @@ Numbers go on from the table above. #21 to #23 and part of #29 were introduced b
 | 32 | On shutdown, waiting requests were cut off rather than answered | reproduced | none | fixed: a 429 to retry, those the global limit holds included, tested |
 | 33 | A route found to share a bucket that already had its queue did not tell it what its answer said: an emptied bucket was sent into once more | reproduced | none | fixed: the existing queue takes the strictest of both, tested |
 | 34 | A bearer token evicted while it served a request could leave a queue nobody closed | reproduced | none | fixed, tested |
+| 35 | When a route's bucket was first learned, the requests already queued went on beside the bucket's new queue: at startup, ten of sixty were refused in a cluster of two | reproduced | none | fixed: they are handed over to the bucket's queue, tested |
+| 36 | A request with a body whose client had left while it waited was sent to Discord all the same | reproduced | none | fixed up to 1 MB: larger bodies, those of attached files, are still sent, tested |
+| 37 | A webhook's own token being refused locked the bot out for 30 seconds | reproduced | none | fixed: only a refusal of the bot's token does, tested |
+| 38 | Under ordinary traffic that never stopped, a held request got no answer once its max wait ran out | reproduced | none | fixed, tested |
+| 39 | The limits announced by an answer whose body was cut off were dropped | reproduced | none | fixed, tested |
+| 40 | Two connections at most were kept open to Discord, so a burst opened a new one for nearly every request | measured: 182 connections for 200 requests, 18 since | none | fixed, tested |
+| 41 | On shutdown, a request waiting on another node was cut off | reproduced | none | fixed: a 429 to retry, tested |
+| 42 | `BOT_RATELIMIT_OVERRIDES` ignored a bot written after a space, and a limit of -1 left its requests unanswered | reproduced | none | fixed: spaces are allowed, anything else wrong stops the start, tested |
 
-Smaller ones, each with its test: a body's size is forwarded, a repeated response header keeps all its values, and a queue renamed to its bucket keeps what it knew.
+Smaller ones, each with its test: a body's size is forwarded, a repeated response header keeps all its values, a queue renamed to its bucket keeps what it knew, headers about the connection are not passed on, a redirect goes back to the client, a base URL ending in a slash works, requests between nodes ignore `HTTP_PROXY` and `OUTBOUND_IP`, and the metrics keep a bounded number of routes.
 
-Upstream queues ignore the HTTP method, which makes them coarser than Discord's buckets (`GET` and `POST` on a channel's messages share a queue). That only ever waits more than needed, never sends into a limit, so it is left as is. For the same reason, adding then removing a member role is already coordinated: both land in the same queue.
+Upstream queues ignore the HTTP method, which makes them coarser than Discord's buckets (`GET` and `POST` on a channel's messages share a queue). That only ever waits more than needed. It holds here until Discord's first answers name the buckets (#18): each then has its queue. Adding then removing a member role stays coordinated: both are one family.
 
 ## Measured with bucketmap
 
@@ -70,7 +78,7 @@ Upstream queues ignore the HTTP method, which makes them coarser than Discord's 
 - Some limits never show in headers: channel renames, prune, webhook creations, and webhook messages per channel.
 - A shared refusal writes `Retry-After: 1` whatever the wait; the wait is in the body.
 
-Running bucketmap against Discord, then through the proxy, and comparing both reports is how a fix's "Real Discord" box gets ticked.
+Running bucketmap against Discord, then through the proxy, and comparing both reports is how a fix is checked for real.
 
 ## Rate limit models
 
@@ -91,6 +99,8 @@ proxy being quicker would not reach it.
 
 | Question | Why it is open |
 |---|---|
+| Do requests without an `Authorization` header share a limit per IP? | The docs say so; no capture shows it on webhooks, so the proxy counts nothing for them, as upstream. |
+| Can Discord name one route's bucket differently for two bots? | What is learned of buckets is shared by all bots. If it did, a bot could send once into an emptied bucket. No capture shows it. |
 | Do all `GET /users/{id}` share one counter? | No major parameter, so the docs suggest yes, and Melonly assumes it. The capture has no two users within one window. The probe can settle it. |
 | Do reactions need a pause after each modify? | DraftBot and PluralKit sleep 250 ms, taken from eris. No capture supports it yet. |
 | Does editing a message older than an hour have its own bucket? | davfsa queues it apart (`!1hmsg`) without saying why. The only edit captured was of a fresh message. |

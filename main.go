@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/germanoeich/nirn-proxy/lib"
+	"github.com/FCAgreatgoals/nirn-proxy/lib"
 	"github.com/hashicorp/memberlist"
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/prometheus/client_golang/prometheus"
@@ -48,9 +48,19 @@ func initCluster(proxyPort string, manager *lib.QueueManager) *memberlist.Member
 	logger.Info("Attempting to create/join cluster")
 	var members []string
 	if memberEnv != "" {
-		members = strings.Split(memberEnv, ",")
+		for _, member := range strings.Split(memberEnv, ",") {
+			if member = strings.TrimSpace(member); member != "" {
+				members = append(members, member)
+			}
+		}
 	} else {
+		// A headless service may only name this node once it is ready.
 		ips, err := net.LookupIP(dns)
+		for tries := 1; (err != nil || len(ips) == 0) && tries < 10; tries++ {
+			logger.WithField("dns", dns).Warn("CLUSTER_DNS gives no address yet, trying again: ", err)
+			time.Sleep(3 * time.Second)
+			ips, err = net.LookupIP(dns)
+		}
 		if err != nil {
 			logger.Panic(err)
 		}
@@ -118,7 +128,7 @@ func main() {
 	}
 
 	s := &http.Server{
-		Addr:              bindIp + ":" + port,
+		Addr:              net.JoinHostPort(bindIp, port),
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       10 * time.Second,
@@ -128,13 +138,16 @@ func main() {
 		MaxHeaderBytes: 1 << 20,
 	}
 
-	if os.Getenv("ENABLE_PPROF") == "true" {
-		go lib.StartProfileServer()
+	// Read again at each 401, where a mistyped value would stop the proxy.
+	lib.EnvGetBool("DISABLE_401_LOCK", false)
+
+	if lib.EnvGetBool("ENABLE_PPROF", false) {
+		go lib.StartProfileServer(net.JoinHostPort(bindIp, "7654"))
 	}
 
-	if os.Getenv("ENABLE_METRICS") != "false" {
+	if lib.EnvGetBool("ENABLE_METRICS", true) {
 		port := lib.EnvGet("METRICS_PORT", "9000")
-		go lib.StartMetrics(bindIp + ":" + port)
+		go lib.StartMetrics(net.JoinHostPort(bindIp, port))
 	}
 
 	done := make(chan os.Signal, 1)
@@ -146,7 +159,7 @@ func main() {
 		}
 	}()
 
-	logger.Info("Started proxy on " + bindIp + ":" + port)
+	logger.Info("Started proxy on " + s.Addr)
 
 	// Wait for the http server to ready before joining the cluster
 	<-time.After(1 * time.Second)

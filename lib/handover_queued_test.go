@@ -36,6 +36,11 @@ func TestQueuedRequestsFollowTheirLearnedBucket(t *testing.T) {
 		return 200, h, "{}"
 	}}
 	q := newTestQueue(fake)
+	t.Cleanup(func() { // for the test to run again in the same process
+		learnedBuckets.mu.Lock()
+		defer learnedBuckets.mu.Unlock()
+		delete(learnedBuckets.queueOf, "test-queued-bucket")
+	})
 	before := routeOf("GET", path, "")
 	var all sync.WaitGroup
 	send := func(n int) {
@@ -45,7 +50,10 @@ func TestQueuedRequestsFollowTheirLearnedBucket(t *testing.T) {
 		}
 	}
 	send(8)
-	for routeOf("GET", path, "") == before {
+	for end := time.Now().Add(5 * time.Second); routeOf("GET", path, "") == before; {
+		if time.Now().After(end) {
+			t.Fatal("bucket not learned")
+		}
 		time.Sleep(time.Millisecond)
 	}
 	send(8)

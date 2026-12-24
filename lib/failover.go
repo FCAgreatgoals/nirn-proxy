@@ -96,7 +96,7 @@ func (m *QueueManager) setAside(addr string, logEntry *logrus.Entry) {
 }
 
 func nodeProxyAddr(node *memberlist.Node) string {
-	return node.Addr.String() + ":" + string(node.Meta)
+	return net.JoinHostPort(node.Addr.String(), string(node.Meta))
 }
 
 // relayBody lets a relay that never reached its peer be sent again: the

@@ -14,7 +14,7 @@ The library counts per instance: each `Authorization` has its own, which never l
 docker build -t nirn-reference reference
 docker network create telemetry
 docker run -d --network telemetry --name reference nirn-reference
-docker run -d --network telemetry -p 8080:8080 -e TELEMETRY_MODE=true -e DISCORD_URL=http://reference:8080 nirn-proxy
+docker run -d --network telemetry -p 127.0.0.1:8080:8080 -e TELEMETRY_MODE=true -e DISCORD_URL=http://reference:8080 ghcr.io/fcagreatgoals/nirn-proxy:1
 curl localhost:8080/nirn/telemetry
 ```
 

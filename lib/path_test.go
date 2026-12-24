@@ -62,7 +62,7 @@ func TestClusterHopKeepsTheEncodedPath(t *testing.T) {
 
 	m := &QueueManager{}
 	req := httptest.NewRequest(http.MethodPut, keycapReaction, nil)
-	resp, err := m.routeRequest(strings.TrimPrefix(node.URL, "http://"), req)
+	resp, err := m.routeRequest(context.Background(), strings.TrimPrefix(node.URL, "http://"), req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -75,7 +76,7 @@ func TestRefusedRelayCanBeSentAgain(t *testing.T) {
 // A peer whose address nothing answers on is given up in seconds: the
 // connection attempt hangs, nothing refuses it.
 func TestUnreachablePeerIsGivenUpQuickly(t *testing.T) {
-	tr := createTransport("", false, 50*time.Millisecond).(*http.Transport)
+	tr := createTransport("", false, 50*time.Millisecond)
 	tr.Proxy = nil
 	req, _ := http.NewRequest("GET", "http://192.0.2.1:8080/", nil) // TEST-NET-1, routed nowhere
 	start := time.Now()
@@ -117,7 +118,7 @@ func TestUnreachablePeerStaysAsideLongerEachTime(t *testing.T) {
 	if kept := m.aside.filter(members, address, time.Now()); len(kept) != 1 {
 		t.Errorf("after joining again %v are tried, want the peer still aside", kept)
 	}
-	res, err := m.routeRequest(other, httptest.NewRequest("GET", "/nirn/healthz", nil))
+	res, err := m.routeRequest(context.Background(), other, httptest.NewRequest("GET", "/nirn/healthz", nil))
 	if err != nil {
 		t.Fatal(err)
 	}

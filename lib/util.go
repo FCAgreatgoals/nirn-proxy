@@ -1,7 +1,6 @@
 package lib
 
 import (
-	"encoding/base64"
 	"hash/crc64"
 	"strconv"
 	"strings"
@@ -25,25 +24,6 @@ func GetSnowflakeCreatedAt(snowflake string) (time.Time, error) {
 	}
 	epoch := (parsedId >> uint64(22)) + EpochDiscord
 	return time.Unix(int64(epoch)/1000, 0), nil
-}
-
-func GetBotId(token string) string {
-	var clientId string
-	if token == "" {
-		clientId = "NoAuth"
-	} else {
-		token = strings.ReplaceAll(token, "Bot ", "")
-		token = strings.ReplaceAll(token, "Bearer ", "")
-		token = strings.ReplaceAll(token, "Basic ", "")
-		token = strings.Split(token, ".")[0]
-		token, err := base64.StdEncoding.DecodeString(token)
-		if err != nil {
-			clientId = "Unknown"
-		} else {
-			clientId = string(token)
-		}
-	}
-	return clientId
 }
 
 // HasAuthPrefix checks if the provided authorization header value starts with the

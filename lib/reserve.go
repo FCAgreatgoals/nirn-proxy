@@ -252,6 +252,14 @@ func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Du
 				refuse(item, state.closed.Sub(now), errDraining)
 			}
 		}
+		// Before the ordinary requests, whose flow may never stop: a held one
+		// still gets its answer once its max wait runs out.
+		ch.collect()
+		atLeast := time.Duration(0)
+		if len(ordinary) > 0 {
+			atLeast = time.Millisecond
+		}
+		ch.settle(state, now, atLeast)
 		select {
 		case item, ok := <-ordinary:
 			if !ch.ready(state, item, ok) {
@@ -260,8 +268,6 @@ func (ch *QueueChannel) next(state *bucketState, spend func(*QueueItem) (time.Du
 			return item, ok
 		default:
 		}
-		ch.collect()
-		ch.settle(state, now, 0)
 
 		var expired <-chan time.Time
 		var timer *time.Timer

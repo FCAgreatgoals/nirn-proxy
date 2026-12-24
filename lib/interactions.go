@@ -53,6 +53,14 @@ func IsInteractionEndpoint(path string) bool {
 	return false
 }
 
+// carriesToken says whether a path holds the token its request is judged on,
+// that of a webhook or of an interaction: a 401 there says nothing of the
+// bot's own token.
+func carriesToken(path string) bool {
+	parts := strings.Split(strings.Trim(trimAPIPrefix(path), "/"), "/")
+	return len(parts) >= 3 && (parts[0] == MajorWebhooks || parts[0] == MajorInteractions)
+}
+
 // interactionQueuePath gathers every webhook route of one interaction into a
 // single queue.
 //

@@ -1,7 +1,7 @@
 package benchmarks
 
 import (
-	"github.com/germanoeich/nirn-proxy/lib"
+	"github.com/FCAgreatgoals/nirn-proxy/lib"
 	"regexp"
 	"strings"
 	"testing"

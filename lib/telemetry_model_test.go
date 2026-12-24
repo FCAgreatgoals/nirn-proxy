@@ -27,8 +27,12 @@ func newScript() *script {
 func (s *script) at(ms int) time.Time { return s.t0.Add(time.Duration(ms) * time.Millisecond) }
 
 func (s *script) arrive(ms int, method, path, token string) *observed {
+	return s.arriveReserved(ms, method, path, token, noReserve)
+}
+
+func (s *script) arriveReserved(ms int, method, path, token string, reserve int) *observed {
 	req := httptest.NewRequest(method, path, nil)
-	o := &observed{at: s.at(ms), req: req, token: token, reserve: noReserve, route: routeTemplate(req),
+	o := &observed{at: s.at(ms), req: req, token: token, reserve: reserve, maxWait: 6 * time.Hour, route: routeTemplate(req),
 		path: interactionQueuePath(req, GetOptimisticBucketPath(req.URL.Path, method))}
 	s.m.arrive(o)
 	return o

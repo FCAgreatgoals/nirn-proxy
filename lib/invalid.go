@@ -35,10 +35,11 @@ var (
 		Help: "Responses Discord counts against the invalid request limit (401, 403, and 429 not scoped shared)",
 	}, []string{"status"})
 
-	InvalidRequestsWindow = promauto.NewGauge(prometheus.GaugeOpts{
+	// Read when scraped, so that it falls back once the requests stop.
+	InvalidRequestsWindow = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "nirn_proxy_invalid_requests_window",
 		Help: "Invalid requests over the last ten minutes, against Discord's limit of 10,000 per IP",
-	})
+	}, func() float64 { return float64(invalidRequests.count(time.Now())) })
 )
 
 // invalidRequestTracker counts invalid requests over a sliding ten minute
@@ -129,7 +130,6 @@ func trackInvalidRequest(status int, scope, identifier, path string) {
 	InvalidRequests.WithLabelValues(strconv.Itoa(status)).Inc()
 
 	total := invalidRequests.record(time.Now())
-	InvalidRequestsWindow.Set(float64(total))
 
 	if invalidRequests.shouldWarn(total) {
 		logger.WithFields(logrus.Fields{

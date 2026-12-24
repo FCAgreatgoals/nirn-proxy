@@ -1,15 +1,14 @@
-module github.com/germanoeich/nirn-proxy
+module github.com/FCAgreatgoals/nirn-proxy
 
 go 1.25.0
 
 require (
-	github.com/Clever/leakybucket v1.2.0
 	github.com/FCAgreatgoals/bucketmap v0.2.1
 	github.com/hashicorp/golang-lru v0.5.4
 	github.com/hashicorp/memberlist v0.3.1
 	github.com/joho/godotenv v1.4.0
-	github.com/prometheus/client_golang v1.11.0
-	github.com/sirupsen/logrus v1.8.1
+	github.com/prometheus/client_golang v1.11.1
+	github.com/sirupsen/logrus v1.9.3
 )
 
 require (

@@ -169,7 +169,7 @@ func NewTelemetry(transport http.RoundTripper, sample float64, registerer promet
 // TelemetryTransport is a transport that changes nothing on the way: answers
 // stay compressed as the upstream sent them.
 func TelemetryTransport(outboundIP string) http.RoundTripper {
-	transport := createTransport(outboundIP, true, discordDialTimeout).(*http.Transport)
+	transport := createTransport(outboundIP, true, discordDialTimeout)
 	transport.DisableCompression = true
 	transport.MaxIdleConnsPerHost = 256
 	return transport
