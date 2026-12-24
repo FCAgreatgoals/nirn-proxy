@@ -96,7 +96,9 @@ func (m *QueueManager) drain() {
 func (m *QueueManager) Shutdown() {
 	m.drain()
 	if m.cluster != nil {
-		m.cluster.Leave(30 * time.Second)
+		// Nobody hears it when the whole cluster stops at once, and Docker
+		// kills a container ten seconds after asking it to stop.
+		m.cluster.Leave(3 * time.Second)
 	}
 }
 
