@@ -123,7 +123,8 @@ func (c *ClusterGlobalRateLimiter) FireGlobalRequest(ctx context.Context, addr s
 	}
 
 	// The node handling the request will only return if we grabbed a token or an error was thrown
-	resp, err := client.Do(globalReq)
+	peer := http.Client{Transport: peerClient.Transport, Timeout: client.Timeout}
+	resp, err := peer.Do(globalReq)
 	if err != nil {
 		return 0, err
 	}

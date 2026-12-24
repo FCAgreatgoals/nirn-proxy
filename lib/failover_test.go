@@ -69,3 +69,22 @@ func TestRefusedRelayCanBeSentAgain(t *testing.T) {
 		t.Errorf("peer received %q", got)
 	}
 }
+
+// A peer whose address nothing answers on is given up in seconds: the
+// connection attempt hangs, nothing refuses it.
+func TestUnreachablePeerIsGivenUpQuickly(t *testing.T) {
+	tr := createTransport("", false, 50*time.Millisecond).(*http.Transport)
+	tr.Proxy = nil
+	req, _ := http.NewRequest("GET", "http://192.0.2.1:8080/", nil) // TEST-NET-1, routed nowhere
+	start := time.Now()
+	_, err := (&http.Client{Transport: tr}).Do(req)
+	if !isDialError(err) {
+		t.Fatalf("not told apart from a failure once sent: %v", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("gave up after %v", took)
+	}
+	if peerDialTimeout > 2*time.Second {
+		t.Errorf("peers are given %v to connect", peerDialTimeout)
+	}
+}
