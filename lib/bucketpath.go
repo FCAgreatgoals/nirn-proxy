@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	MajorUnknown = "unk"
-	MajorChannels = "channels"
-	MajorGuilds = "guilds"
-	MajorWebhooks = "webhooks"
-	MajorInvites = "invites"
+	MajorUnknown      = "unk"
+	MajorChannels     = "channels"
+	MajorGuilds       = "guilds"
+	MajorWebhooks     = "webhooks"
+	MajorInvites      = "invites"
 	MajorInteractions = "interactions"
 )
 
@@ -55,7 +55,9 @@ func GetMetricsPath(route string) string {
 	}
 
 	for _, part := range parts {
-		if part == "" { continue }
+		if part == "" {
+			continue
+		}
 		if IsNumericInput(part) {
 			built.WriteString("/!")
 		} else {
@@ -81,7 +83,7 @@ func GetOptimisticBucketPath(url string, method string) string {
 		cleanUrl = strings.ReplaceAll(cleanUrl, "/api/v", "")
 		l := len(cleanUrl)
 		i := strings.Index(cleanUrl, "/")
-		cleanUrl = cleanUrl[i+1:l]
+		cleanUrl = cleanUrl[i+1 : l]
 	} else {
 		// Handle unversioned endpoints
 		cleanUrl = strings.ReplaceAll(cleanUrl, "/api/", "")
@@ -195,12 +197,11 @@ func GetOptimisticBucketPath(url string, method string) string {
 				} else {
 					interactionId = strings.Split(string(decodedPart), ":")[1]
 				}
-			
+
 				bucket.WriteByte('/')
 				bucket.WriteString(interactionId)
 				continue
 			}
-
 
 			// Strip webhook tokens and interaction tokens
 			if (currMajor == MajorWebhooks || currMajor == MajorInteractions) && len(part) >= 64 {
