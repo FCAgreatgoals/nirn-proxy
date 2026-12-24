@@ -110,7 +110,6 @@ func (m *QueueManager) reindexMembers() {
 }
 
 func (m *QueueManager) onNodeJoin(node *memberlist.Node) {
-	m.aside.clear(nodeProxyAddr(node))
 	// Running in goroutine prevents a deadlock inside memberlist
 	go m.reindexMembers()
 }
@@ -192,6 +191,7 @@ func (m *QueueManager) routeRequest(addr string, req *http.Request) (*http.Respo
 		"method": req.Method,
 	}).Trace("Received response from node")
 	if err == nil {
+		m.aside.clear(addr)
 		RequestsRoutedSent.Inc()
 	} else {
 		RequestsRoutedError.Inc()
@@ -252,6 +252,7 @@ func (m *QueueManager) bindGlobal(q *RequestQueue) {
 		for globalRouteTo != "" {
 			wait, err := m.clusterGlobalRateLimiter.FireGlobalRequest(ctx, globalRouteTo, botHash, q.botLimit, reserve, try)
 			if err == nil {
+				m.aside.clear(globalRouteTo)
 				return wait, nil
 			}
 			if !isDialError(err) {

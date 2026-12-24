@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/memberlist"
 )
 
 // A peer set aside loses its buckets to the next highest scoring node, which
@@ -31,7 +33,7 @@ func TestSetAsidePeerHandsItsBucketsToTheNextOwner(t *testing.T) {
 	}
 	aside.clear("10.0.0.2:8080")
 	if kept := aside.filter(members, address, now); len(kept) != 3 {
-		t.Errorf("after joining again %v are tried, want all three", kept)
+		t.Errorf("after a relay connected %v are tried, want all three", kept)
 	}
 }
 
@@ -86,5 +88,41 @@ func TestUnreachablePeerIsGivenUpQuickly(t *testing.T) {
 	}
 	if peerDialTimeout > 2*time.Second {
 		t.Errorf("peers are given %v to connect", peerDialTimeout)
+	}
+}
+
+// A peer that keeps failing is tried less and less often, joining again does
+// not bring it back, and a relay that connects does.
+func TestUnreachablePeerStaysAsideLongerEachTime(t *testing.T) {
+	const addr = "10.0.0.2:8080"
+	var peers asidePeers
+	now := time.Now()
+	for i, want := range []time.Duration{10, 20, 40, 80, 120, 120} {
+		if got := peers.set(addr, now); got != want*time.Second {
+			t.Errorf("failure %d sets the peer aside for %v, want %v", i+1, got, want*time.Second)
+		}
+		// A relay that was waiting on it too is not another failure.
+		if got := peers.set(addr, now.Add(time.Second)); got != (want-1)*time.Second {
+			t.Errorf("failure %d: a second relay moved the delay to %v", i+1, got)
+		}
+		now = now.Add(want * time.Second)
+	}
+
+	m := clusterOf(t, 2)[0]
+	members, address := m.orderedClusterMembers, m.nameToAddressMap // joining reindexes them
+	other := address["node-1"]
+	m.aside.set(other, time.Now())
+	host, port, _ := net.SplitHostPort(other)
+	m.onNodeJoin(&memberlist.Node{Name: "node-1", Addr: net.ParseIP(host), Meta: []byte(port)})
+	if kept := m.aside.filter(members, address, time.Now()); len(kept) != 1 {
+		t.Errorf("after joining again %v are tried, want the peer still aside", kept)
+	}
+	res, err := m.routeRequest(other, httptest.NewRequest("GET", "/nirn/healthz", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if kept := m.aside.filter(members, address, time.Now()); len(kept) != 2 {
+		t.Errorf("after a relay connected %v are tried, want both", kept)
 	}
 }
