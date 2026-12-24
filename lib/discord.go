@@ -71,14 +71,20 @@ type BotUserResponse struct {
 	Discrim  string `json:"discriminator"`
 }
 
-func createTransport(ip string, disableHttp2 bool) http.RoundTripper {
+const discordDialTimeout = 30 * time.Second
+
+// peerDialTimeout is short because peers share a network: one that takes
+// longer to connect is unreachable, and every request relayed to it waits.
+const peerDialTimeout = 2 * time.Second
+
+func createTransport(ip string, disableHttp2 bool, dialTimeout time.Duration) http.RoundTripper {
 	var transport http.Transport
 	if ip == "" {
 		// http.DefaultTransport options
 		transport = http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
+				Timeout:   dialTimeout,
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
 			ForceAttemptHTTP2:     true,
@@ -96,7 +102,7 @@ func createTransport(ip string, disableHttp2 bool) http.RoundTripper {
 
 		dialer := &net.Dialer{
 			LocalAddr: addr,
-			Timeout:   30 * time.Second,
+			Timeout:   dialTimeout,
 			KeepAlive: 30 * time.Second,
 		}
 
@@ -149,14 +155,13 @@ func parseGlobalOverrides(overrides string) {
 }
 
 func ConfigureDiscordHTTPClient(ip string, timeout time.Duration, disableHttp2 bool, globalOverrides string, disableRestDetection bool) {
-	transport := createTransport(ip, disableHttp2)
 	client = &http.Client{
-		Transport: transport,
+		Transport: createTransport(ip, disableHttp2, discordDialTimeout),
 		Timeout:   90 * time.Second,
 	}
 	// A request relayed to its bucket's node may be held there by its
 	// reserve for hours: the client's own request bounds it, not a timeout.
-	peerClient = &http.Client{Transport: transport}
+	peerClient = &http.Client{Transport: createTransport(ip, disableHttp2, peerDialTimeout)}
 
 	contextTimeout = timeout
 
