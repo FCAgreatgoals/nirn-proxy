@@ -11,47 +11,72 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// A peer that refuses a connection is down or restarting. memberlist takes
-// seconds to declare it gone, and until then every request whose bucket it
-// owns fails, and so does every request of a bot whose global limit it holds.
-// The node that meets the refusal sets the peer aside at once and goes to the
-// next highest scoring node. Every node that meets it lands on the same one,
-// so a bucket keeps a single owner.
+// A peer that cannot be connected to is down, restarting, or advertises an
+// address the others cannot reach. memberlist takes seconds to declare it
+// gone, and until then every request whose bucket it owns fails, and so does
+// every request of a bot whose global limit it holds. The node that meets the
+// failure sets the peer aside at once and goes to the next highest scoring
+// node. Every node that meets it lands on the same one, so a bucket keeps a
+// single owner.
 
-// setAsideFor is how long a refusing peer stays aside unless it joins again;
-// memberlist declares a dead node gone well before.
-const setAsideFor = 10 * time.Second
+// setAsideFor is how long an unreachable peer stays aside the first time. Each
+// failure to connect after that doubles it, up to setAsideMax, until a relay
+// connects. Joining again does not bring it back sooner: a node with a wrong
+// advertised address is declared gone and joins again about every 30 seconds.
+const (
+	setAsideFor = 10 * time.Second
+	setAsideMax = 2 * time.Minute
+)
+
+type aside struct {
+	until time.Time // when the peer is tried again
+	wait  time.Duration
+}
 
 type asidePeers struct {
 	mu    sync.Mutex
-	until map[string]time.Time // proxy address → when the peer is tried again
+	peers map[string]aside // by proxy address
 }
 
-func (a *asidePeers) set(addr string, now time.Time) {
+// set puts a peer aside, and says for how long. The relays that were already
+// waiting on it when it was set aside count for the same failure.
+func (a *asidePeers) set(addr string, now time.Time) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.until == nil {
-		a.until = map[string]time.Time{}
+	if a.peers == nil {
+		a.peers = map[string]aside{}
 	}
-	a.until[addr] = now.Add(setAsideFor)
+	p, known := a.peers[addr]
+	switch {
+	case !known:
+		p.wait = setAsideFor
+	case now.Before(p.until):
+		return p.until.Sub(now)
+	default:
+		p.wait = min(2*p.wait, setAsideMax)
+	}
+	p.until = now.Add(p.wait)
+	a.peers[addr] = p
+	return p.wait
 }
 
+// clear forgets the failures of a peer a relay reached.
 func (a *asidePeers) clear(addr string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.until, addr)
+	delete(a.peers, addr)
 }
 
 // filter drops from members those whose address is aside.
 func (a *asidePeers) filter(members []string, address map[string]string, now time.Time) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.until) == 0 {
+	if len(a.peers) == 0 {
 		return members
 	}
 	kept := make([]string, 0, len(members))
 	for _, name := range members {
-		if until, ok := a.until[address[name]]; ok && now.Before(until) {
+		if p, ok := a.peers[address[name]]; ok && now.Before(p.until) {
 			continue
 		}
 		kept = append(kept, name)
@@ -66,8 +91,8 @@ func isDialError(err error) bool {
 }
 
 func (m *QueueManager) setAside(addr string, logEntry *logrus.Entry) {
-	m.aside.set(addr, time.Now())
-	logEntry.WithField("peer", addr).Warn("Peer refused the connection, setting it aside")
+	wait := m.aside.set(addr, time.Now())
+	logEntry.WithFields(logrus.Fields{"peer": addr, "for": wait}).Warn("Could not connect to peer, setting it aside")
 }
 
 func nodeProxyAddr(node *memberlist.Node) string {
