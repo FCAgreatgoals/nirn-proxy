@@ -47,7 +47,16 @@ Comma separated list of stable/known members of the cluster. Does not need to in
 Example: `10.0.0.2,10.0.0.3:7244`
 
 ##### CLUSTER_ADVERTISE_ADDR
-The address this node advertises to the other cluster nodes. Leave empty to let memberlist pick it. Inside a container that pick can be unreachable from the other nodes: set an IP address or a host name, or `auto` to take the first non-loopback IPv4 of the host.
+The address this node advertises to the other cluster nodes. Leave empty to let memberlist pick it. Inside a container that pick can be unreachable from the other nodes: set an IP address or a host name, or `auto` to take the IPv4 the machine's own host name resolves to, and the first non-loopback IPv4 when it resolves to none of the machine's.
+
+On Docker Swarm, do not leave it empty: a task also has an address on `docker_gwbridge`, which no other node can reach, and memberlist can pick that one. Give each task a host name and advertise it (`auto` finds the same address):
+
+```yaml
+nirn-proxy:
+    hostname: nirn_{{.Node.Hostname}}
+    environment:
+        - CLUSTER_ADVERTISE_ADDR=nirn_{{.Node.Hostname}}
+```
 
 Default: empty
 
